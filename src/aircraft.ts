@@ -2,7 +2,14 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { FLIGHT, type FlightParams } from './config';
-import { damagedParams, makeState, stepFlight, type Control, type RigidState } from './flight';
+import {
+  applyDamageTorque,
+  damagedParams,
+  makeState,
+  stepFlight,
+  type Control,
+  type RigidState,
+} from './flight';
 import { Guns, Health, type Faction } from './combat';
 
 export interface Livery {
@@ -238,6 +245,7 @@ export class Aircraft {
       this.health.engineFraction(),
       this.health.liftFraction(),
       this.health.tailFraction(),
+      this.health.dead,
     );
   }
 
@@ -254,6 +262,15 @@ export class Aircraft {
   /** Advance the flight model by one fixed step. */
   step(control: Control, dt: number): void {
     this.state = stepFlight(this.state, control, this.params, dt);
+    applyDamageTorque(
+      this.state,
+      {
+        rollBias: this.health.rollBias(),
+        wingLost: this.health.leftWingLost || this.health.rightWingLost,
+        dead: this.health.dead,
+      },
+      dt,
+    );
     this.sync(dt);
     const left = this.parts.get('aileron_l');
     const right = this.parts.get('aileron_r');
