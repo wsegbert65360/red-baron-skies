@@ -193,14 +193,54 @@ export function stepFlight(state: RigidState, control: Control, params: FlightPa
   return { pos, vel, orientation: nextOrientation, angVel };
 }
 
-/** Flight params after damage: lost thrust, lift and control authority. */
-export function damagedParams(base: FlightParams, engine: number, lift: number, tail: number): FlightParams {
+/**
+ * Flight params after damage — Bevy `params_for`.
+ * Dead / failed engine → no thrust (no residual floor). Lift may fall to the
+ * wing-loss fraction (~0.28); authority follows the passed tail scale.
+ */
+export function damagedParams(
+  base: FlightParams,
+  engine: number,
+  lift: number,
+  tail: number,
+  dead = false,
+): FlightParams {
+  const thrustScale = dead ? 0 : THREE.MathUtils.clamp(engine, 0, 1);
   return {
     ...base,
-    maxThrust: base.maxThrust * THREE.MathUtils.clamp(engine, 0.08, 1),
-    wingArea: base.wingArea * THREE.MathUtils.clamp(lift, 0.55, 1),
-    pitchAuthority: base.pitchAuthority * THREE.MathUtils.clamp(tail, 0.35, 1),
-    rollAuthority: base.rollAuthority * THREE.MathUtils.clamp(tail, 0.35, 1),
-    yawAuthority: base.yawAuthority * THREE.MathUtils.clamp(tail, 0.35, 1),
+    maxThrust: base.maxThrust * thrustScale,
+    // Dead rotary: no residual gyro from a spinning prop that isn't there.
+    engineTorqueYaw: base.engineTorqueYaw * thrustScale,
+    engineTorqueRoll: base.engineTorqueRoll * thrustScale,
+    wingArea: base.wingArea * THREE.MathUtils.clamp(lift, 0.28, 1),
+    pitchAuthority: base.pitchAuthority * THREE.MathUtils.clamp(tail, 0.3, 1),
+    rollAuthority: base.rollAuthority * THREE.MathUtils.clamp(tail, 0.3, 1),
+    yawAuthority: base.yawAuthority * THREE.MathUtils.clamp(tail, 0.3, 1),
   };
+}
+
+/**
+ * Wing / structure damage tumble — Bevy `apply_damage_torque`.
+ * Mutates body angular velocity: missing wing hauls into the dead side;
+ * a dead airframe keeps a slow deepening tumble.
+ */
+export function applyDamageTorque(
+  state: RigidState,
+  opts: { rollBias: number; wingLost: boolean; dead: boolean },
+  dt: number,
+): void {
+  const step = Math.min(dt, 0.05);
+  if (step <= 0) return;
+
+  const bias = opts.rollBias;
+  if (Math.abs(bias) > 0.01) {
+    const pull = opts.wingLost ? 9.5 : 6.5;
+    state.angVel.z += bias * pull * step;
+    state.angVel.y += bias * 2.2 * step;
+    state.angVel.x += Math.abs(bias) * 0.55 * step;
+  }
+  if (opts.dead) {
+    state.angVel.z += 0.55 * step;
+    state.angVel.y += 0.4 * step;
+  }
 }

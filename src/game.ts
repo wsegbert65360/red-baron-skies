@@ -659,9 +659,11 @@ export class Game {
 
     const onStrip = this.battlefield.isOnRunway(player.state.pos.x, player.state.pos.z, 8);
     const agl = player.state.pos.y - this.heightAt(player.state.pos.x, player.state.pos.z);
+    // Damage torque is applied on angVel inside Aircraft.step (Bevy parity),
+    // not as a stick bias into roll.
     const control = {
       pitch: input.pitch,
-      roll: THREE.MathUtils.clamp(input.roll + player.health.rollBias() * 0.55, -1, 1),
+      roll: input.roll,
       yaw: input.yaw,
       throttle: input.throttle,
     };
