@@ -56,6 +56,8 @@ export interface GameOptions {
 const FIXED_DT = 1 / 120;
 const MAX_STEPS = 12;
 const WHEEL_CLEARANCE = 0.18;
+/** Bevy `hud.rs` BOX_RANGE — hide the target box when this close. */
+const TARGET_BOX_RANGE = 280;
 const COCKPIT_EYE = new THREE.Vector3(0, 1.91, 0.99);
 const COCKPIT_LOOK = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -0.30);
 
@@ -143,6 +145,13 @@ export class Game {
   private playerWreck = 0;
   private pendingDefeat: { headline: string; reason: string } | null = null;
   private lastLandingAdvice: string | null = null;
+  /** Stable SelectedTarget — nearest until cycled (T / LS click). */
+  private selectedTarget: Aircraft | null = null;
+  /** Bevy Confirmation: HIT / ENEMY DOWN linger on the combat strip. */
+  private confirmHits = 0;
+  private confirmKills = 0;
+  private confirmRemaining = 0;
+  private confirmDestroyed = false;
 
   private heightAt = (x: number, z: number): number => this.battlefield.heightAt(x, z);
   private lastElevation = new THREE.Vector2(1e9, 1e9);
@@ -288,7 +297,9 @@ export class Game {
   private onKey = (event: KeyboardEvent): void => {
     if (event.repeat) return;
     if (event.code === 'KeyC') this.toggleView();
-    if (event.code === 'KeyT') {
+    // Bevy: T cycles SelectedTarget. Tilt calibrate stays on L / LEVEL.
+    if (event.code === 'KeyT') this.cycleTarget();
+    if (event.code === 'KeyL') {
       this.input.calibrateTilt();
       this.ui.toast('Tilt calibrated');
     }
@@ -296,6 +307,21 @@ export class Game {
     if (event.code === 'KeyR') this.restart();
     if (event.code === 'Escape') this.leave();
   };
+
+  /** Cycle selected bandit — Bevy KeyT / LeftThumb. */
+  cycleTarget(): void {
+    if (!this.running || this.paused || this.phase === 'over') return;
+    if (!this.isCombatMode() || this.phase === 'rtb') return;
+    const player = this.player;
+    if (!player || player.health.dead) return;
+    const next = this.resolveSelected(player.state.pos, true);
+    if (next) {
+      const range = Math.round(Math.sqrt(next.distanceSquared));
+      this.ui.toast('Target selected', `${range} m · T / LS click to cycle`);
+    } else {
+      this.ui.toast('SKY CLEAR');
+    }
+  }
 
   async start(): Promise<void> {
     this.model = await loadAircraftModel();
@@ -610,6 +636,7 @@ export class Game {
     const player = this.player;
     if (!player) return;
     this.time += dt;
+    this.confirmRemaining = Math.max(0, this.confirmRemaining - dt);
 
     const input = this.input.sample(dt);
     this.lastInput = input;
@@ -663,7 +690,7 @@ export class Game {
         autoUnjam: this.settings.assists.autoUnjam,
       });
       if (rounds > 0) {
-        const { aircraft: aimAt } = this.enemyStatus(player.state.pos);
+        const aimAt = this.resolveSelected(player.state.pos, false)?.aircraft ?? null;
         this.combat.fireFrom(player.state, 'player', rounds, aimAt?.state, {
           startRound,
           aimAssist: this.settings.assists.aim,
@@ -899,6 +926,7 @@ export class Game {
     }
 
     this.hits += 1;
+    this.noteHitConfirm(false);
     this.ui.flashHit();
     this.audio.playAt('hit_confirm', hit.point, ear, 0.7);
     this.audio.pulseRumble(1, 0.08, 0.26, 0.065);
@@ -914,6 +942,8 @@ export class Game {
       remote.dead = true;
       remote.aircraft.health.dead = true;
       this.kills += 1;
+      this.noteHitConfirm(true);
+      if (this.selectedTarget === remote.aircraft) this.selectedTarget = null;
       this.audio.playAt('crash', remote.aircraft.state.pos, ear, 1);
       this.audio.pulseRumble(2, 0.18, 0.38, 0.11);
       this.combat.burst(remote.aircraft.state.pos, true);
@@ -925,6 +955,16 @@ export class Game {
     }
   };
 
+  /** Bevy Confirmation linger for the combat strip. */
+  private noteHitConfirm(killed: boolean): void {
+    if (killed || !this.confirmDestroyed || this.confirmRemaining <= 0) {
+      this.confirmDestroyed = killed;
+      this.confirmRemaining = killed ? 2 : 0.45;
+    }
+    this.confirmHits = this.hits;
+    this.confirmKills = this.kills;
+  }
+
   private killEnemy(enemy: Enemy, cause: 'structure' | 'fuel' | 'crash' = 'crash'): void {
     if (enemy.dead) return;
     enemy.dead = true;
@@ -932,6 +972,8 @@ export class Game {
     enemy.settled = false;
     enemy.aircraft.health.dead = true;
     this.kills += 1;
+    this.noteHitConfirm(true);
+    if (this.selectedTarget === enemy.aircraft) this.selectedTarget = null;
     this.audio.playAt('crash', enemy.aircraft.state.pos, this.camera.position, cause === 'fuel' ? 1.2 : 1);
     this.audio.pulseRumble(2, 0.22, 0.45, 0.14);
     this.combat.burst(enemy.aircraft.state.pos, true);
@@ -1379,9 +1421,16 @@ export class Game {
 
   private targetCue(position: THREE.Vector3, distance: number): HudData['target'] {
     const projected = position.clone().project(this.camera);
-    if (projected.z > -1 && projected.z < 1
-        && Math.abs(projected.x) < 0.88 && Math.abs(projected.y) < 0.80) {
-      return { ...this.screenPoint(projected.x, projected.y), distance, bearing: null };
+    const onScreen = projected.z > -1 && projected.z < 1
+      && Math.abs(projected.x) < 0.88 && Math.abs(projected.y) < 0.80;
+    if (onScreen) {
+      const mark = distance < TARGET_BOX_RANGE ? 'close' : 'box';
+      return {
+        ...this.screenPoint(projected.x, projected.y),
+        distance,
+        bearing: null,
+        mark,
+      };
     }
 
     // Screen direction comes from camera space so targets behind us stay
@@ -1391,39 +1440,71 @@ export class Game {
     const y = Math.abs(x) + Math.abs(view.y) < 0.01 ? -1 : view.y;
     const wide = this.canvas.clientWidth >= 700;
     const edge = Math.max(Math.abs(x) / (wide ? 0.84 : 0.73), Math.abs(y) / 0.66);
+    // Up-pointing arrow: rotate by atan2(+x, +y) in camera-up screen space.
     return {
       ...this.screenPoint(x / edge, y / edge),
       distance,
-      bearing: Math.atan2(-y, x * this.camera.aspect),
+      bearing: Math.atan2(x * this.camera.aspect, y),
+      mark: 'arrow',
     };
   }
 
-  private enemyStatus(position: THREE.Vector3): {
-    aircraft: Aircraft | null; distanceSquared: number; count: number;
-  } {
-    let nearest: Aircraft | null = null;
-    let distanceSquared = Infinity;
-    let count = 0;
+  /** Live bandits sorted by range (then spawn order) — Bevy select_target. */
+  private liveCandidates(from: THREE.Vector3): { aircraft: Aircraft; distanceSquared: number }[] {
+    const candidates: { aircraft: Aircraft; distanceSquared: number }[] = [];
     for (const enemy of this.enemies) {
       if (enemy.dead || enemy.aircraft.health.dead) continue;
-      count += 1;
-      const distance = enemy.aircraft.state.pos.distanceToSquared(position);
-      if (distance < distanceSquared) {
-        distanceSquared = distance;
-        nearest = enemy.aircraft;
-      }
+      candidates.push({
+        aircraft: enemy.aircraft,
+        distanceSquared: enemy.aircraft.state.pos.distanceToSquared(from),
+      });
     }
-    // Remotes count as live opposition for HUD / aim assist.
     for (const remote of this.remotes?.list() ?? []) {
       if (remote.dead || remote.aircraft.health.dead) continue;
-      count += 1;
-      const distance = remote.aircraft.state.pos.distanceToSquared(position);
-      if (distance < distanceSquared) {
-        distanceSquared = distance;
-        nearest = remote.aircraft;
-      }
+      candidates.push({
+        aircraft: remote.aircraft,
+        distanceSquared: remote.aircraft.state.pos.distanceToSquared(from),
+      });
     }
-    return { aircraft: nearest, distanceSquared, count };
+    candidates.sort((a, b) => a.distanceSquared - b.distanceSquared);
+    return candidates;
+  }
+
+  /**
+   * Keep SelectedTarget until down; cycling wraps by range order.
+   * Mirrors Bevy `feedback::choose_target`.
+   */
+  private resolveSelected(
+    from: THREE.Vector3,
+    cycle: boolean,
+  ): { aircraft: Aircraft; distanceSquared: number; count: number } | null {
+    const candidates = this.liveCandidates(from);
+    const count = candidates.length;
+    if (count === 0) {
+      this.selectedTarget = null;
+      return null;
+    }
+    let index = this.selectedTarget
+      ? candidates.findIndex((c) => c.aircraft === this.selectedTarget)
+      : -1;
+    if (index < 0) index = 0;
+    else if (cycle) index = (index + 1) % count;
+    const chosen = candidates[index]!;
+    this.selectedTarget = chosen.aircraft;
+    return { ...chosen, count };
+  }
+
+  private combatPhaseLine(liveEnemies: number): string {
+    if (this.phase === 'rtb') return 'RETURN TO WINDSOR';
+    if (this.mode === 'shared') {
+      return this.netPeers.length > 0 ? 'FIGHT ON' : 'SHARED · AI FILL';
+    }
+    if (liveEnemies === 0 && this.waveIndex < WAVES.length - 1 && this.waveTimer > 0) {
+      return `NEXT WAVE IN ${Math.ceil(this.waveTimer)}s`;
+    }
+    const wave = Math.min(this.waveIndex + 1, WAVES.length);
+    const approach = WAVES[this.waveIndex] ? approachCallout(WAVES[this.waveIndex].approach) : '';
+    return approach ? `WAVE ${wave} / ${WAVES.length} · ${approach}` : `WAVE ${wave} / ${WAVES.length}`;
   }
 
   private updateHud(): void {
@@ -1438,16 +1519,27 @@ export class Game {
       player.updateInstruments(instruments.speed, player.state.pos.y, rpm);
     }
 
-    const { aircraft: nearest, distanceSquared, count: liveEnemies } = this.enemyStatus(player.state.pos);
+    if (this.hits < this.confirmHits || this.kills < this.confirmKills) {
+      this.confirmHits = this.hits;
+      this.confirmKills = this.kills;
+      this.confirmRemaining = 0;
+      this.confirmDestroyed = false;
+    }
 
     const inCombat = this.phase === 'fight' && this.isCombatMode();
-    const target = inCombat && nearest
-      ? this.targetCue(nearest.state.pos, Math.sqrt(distanceSquared))
+    const selected = inCombat ? this.resolveSelected(player.state.pos, false) : null;
+    const liveEnemies = selected?.count
+      ?? this.liveCandidates(player.state.pos).length;
+    const distance = selected ? Math.sqrt(selected.distanceSquared) : 0;
+    const target = selected
+      ? this.targetCue(selected.aircraft.state.pos, distance)
       : null;
-    const shot = target && target.bearing === null && nearest
-      ? gunIntercept(player.state, nearest.state)
+    const shot = target && target.mark !== 'arrow' && selected
+      ? gunIntercept(player.state, selected.aircraft.state)
       : null;
-    const lead = shot && shot.time < BULLET_LIFE && target && target.distance <= AIM_ASSIST_RANGE
+    // Pipper is Assist-gated like Bevy `options.assists`.
+    const lead = this.settings.assists.aim
+      && shot && shot.time < BULLET_LIFE && target && target.distance <= AIM_ASSIST_RANGE
       ? shot.impact.clone().project(this.camera)
       : null;
     const leadCue = lead && lead.z > -1 && lead.z < 1 && Math.abs(lead.x) < 0.94 && Math.abs(lead.y) < 0.90
@@ -1461,39 +1553,65 @@ export class Game {
     const showBase = this.phase === 'rtb' || this.mode === 'landing' || this.mode === 'takeoff';
     this.runwayGuide.visible = showBase && this.mode !== 'takeoff';
     if (this.runwayGuide.visible) {
-      const distance = player.state.pos.distanceTo(this.runwayGuide.position);
-      const scale = THREE.MathUtils.clamp(distance / 320, 0.23, 1.2);
+      const runwayDistance = player.state.pos.distanceTo(this.runwayGuide.position);
+      const scale = THREE.MathUtils.clamp(runwayDistance / 320, 0.23, 1.2);
       // Keep the chevron in view on short final while its mast stays anchored.
       this.runwayGuide.scale.setScalar(scale);
     }
-
 
     let guidance: string | null = null;
     if (this.phase === 'rtb') {
       const near = this.battlefield.isOnRunway(player.state.pos.x, player.state.pos.z, 120);
       guidance = near
-        ? 'LAND AT BASE — STOP ON THE STRIP'
-        : 'SKY CLEAR — LAND AT BASE TO FINISH';
+        ? 'LAND AT WINDSOR TO FINISH — STOP ON THE STRIP'
+        : 'RETURN TO WINDSOR — FOLLOW THE RUNWAY MARKER';
     } else if (this.mode === 'landing') {
       guidance = 'LAND AT BASE — STOP ON THE STRIP TO END';
     } else if (this.mode === 'takeoff' && this.wheelsDown) {
       guidance = 'OPEN THROTTLE · PULL UP PAST TAKEOFF SPEED';
+    } else if (inCombat && this.settings.assists.aim) {
+      guidance = null; // keep windshield clear; help lives in the combat strip
     }
 
     let gunsStatus: string | null = null;
+    let gunsWarn = false;
     if (this.isCombatMode()) {
       const guns = player.guns;
-      if (guns.unjam > 0) {
-        gunsStatus = 'CLEARING JAM…';
+      if (player.health.burning !== null) {
+        gunsStatus = 'FIRE!';
+        gunsWarn = true;
+      } else if (instruments.stalled && !this.wheelsDown) {
+        gunsStatus = instruments.aoa < 0 ? 'STALL - RAISE NOSE' : 'STALL - LOWER NOSE';
+        gunsWarn = true;
+      } else if (guns.unjam > 0) {
+        gunsStatus = 'CLEARING GUNS...';
+        gunsWarn = true;
       } else if (guns.jammed) {
-        gunsStatus = this.input.xboxConnected
-          ? 'GUNS JAMMED — RELEASE RT / B'
-          : 'GUNS JAMMED — B TO CLEAR';
+        gunsStatus = this.settings.assists.autoUnjam
+          ? 'GUNS JAMMED - RELEASE RT'
+          : 'GUNS JAMMED - B TO CLEAR';
+        gunsWarn = true;
+      } else if (this.confirmRemaining > 0) {
+        gunsStatus = this.confirmDestroyed ? 'ENEMY DOWN' : 'HIT';
       } else if (guns.rearmElapsed > 0) {
-        gunsStatus = `REARMING ${Math.ceil(REARM_SECONDS - guns.rearmElapsed)}s`;
+        gunsStatus = `REARMING  |  ${Math.ceil(REARM_SECONDS - guns.rearmElapsed)}s`;
+      } else if (guns.ammo === 0) {
+        gunsStatus = 'OUT OF AMMO';
+        gunsWarn = true;
       } else if (guns.ammo <= GUNS.ammo / 2 && guns.needsRearm()) {
         gunsStatus = 'LOW AMMO';
+      } else if (this.phase === 'rtb') {
+        gunsStatus = 'LAND AT WINDSOR TO FINISH';
       }
+    }
+
+    let combatRange: string | null = null;
+    if (this.phase === 'rtb') {
+      combatRange = 'LAND AND STOP AT THE STRIP';
+    } else if (selected) {
+      combatRange = `TARGET  ${Math.round(distance)} m`;
+    } else if (this.isCombatMode()) {
+      combatRange = 'SKY CLEAR';
     }
 
     this.ui.updateHud({
@@ -1506,8 +1624,13 @@ export class Game {
       enemies: liveEnemies,
       kills: this.kills,
       phase: this.phase,
+      combatPhase: this.isCombatMode() || this.phase === 'rtb'
+        ? this.combatPhaseLine(liveEnemies)
+        : null,
+      combatRange,
       guidance,
       gunsStatus,
+      gunsWarn,
       target,
       aim,
       leadCue,
