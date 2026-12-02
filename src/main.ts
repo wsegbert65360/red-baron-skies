@@ -13,6 +13,7 @@ import { detectInAppBrowser, probeWebGL, showBootFailure, tryOpenInSafari } from
 import { buildBattlefieldSpec, type BattlefieldSpec } from './battlefield-spec';
 import { loadSettings } from './settings';
 import { configureTileBudget } from './tile-budget';
+import { TILE_MANIFEST } from './tile-manifest';
 
 // Windsor, Missouri — the native game's battlefield / safe default.
 
@@ -233,39 +234,60 @@ async function boot(): Promise<void> {
 
     try {
       const cell = spec.origin;
-      const gpsAlt = choice.source === 'gps' ? choice.gpsAltitude : null;
-      const gpsAltAcc = choice.source === 'gps' ? choice.gpsAltitudeAccuracy : null;
+      const sharedCell = choice.mode === 'shared';
+      // Shared cells: no per-device GPS height bias — peers share absolute 3DEP.
+      const gpsAlt = !sharedCell && choice.source === 'gps' ? choice.gpsAltitude : null;
+      const gpsAltAcc = !sharedCell && choice.source === 'gps' ? choice.gpsAltitudeAccuracy : null;
       const moved = Math.abs(cell.lat - world.origin.lat) > 1e-6
         || Math.abs(cell.lon - world.origin.lon) > 1e-6;
       if (moved) {
         ui.setLoading('Building battlefield…', 0.5);
         // Build the replacement first so a failed rebuild never leaves a disposed world.
-        const next = await buildWorld(cell.lat, cell.lon, gpsAlt, gpsAltAcc);
+        const next = await buildWorld(cell.lat, cell.lon, gpsAlt, gpsAltAcc, spec);
         const previous = world;
         world = next;
         wireElevation(world);
         previous.elevation.onUpdate = null;
         previous.terrain.dispose();
-        const spawn = world.battlefield.startPosition();
-        world.elevation.ensureAround(spawn.x, spawn.z, {
-          x: world.battlefield.runway.cx,
-          z: world.battlefield.runway.cz,
-        });
-        world.terrain.update(spawn);
-      } else if (gpsAlt != null) {
-        // Same cell: still apply vertical bias when a GPS altitude arrives.
-        world.elevation.setGpsAltitude(gpsAlt, gpsAltAcc);
+      } else {
+        // Same origin: still honor shared-strip pose + bias policy from the locked spec.
+        if (sharedCell) world.elevation.setGpsBiasEnabled(false);
+        else if (gpsAlt != null) world.elevation.setGpsAltitude(gpsAlt, gpsAltAcc);
       }
 
-      // Freeze strip pose into the locked cell for the sortie duration.
-      lockedSpec = {
-        ...spec,
-        stripPose: {
-          x: world.battlefield.runway.cx,
-          z: world.battlefield.runway.cz,
-          heading: world.battlefield.runway.heading,
-        },
-      };
+      // LOD0 required for GPS/pin cells — block sortie if overview DEM missing.
+      if (!world.origin.isWindsor) {
+        ui.setLoading('Loading terrain overview…', 0.55);
+        const strip = {
+          x: spec.stripPose.x,
+          z: spec.stripPose.z,
+        };
+        const ok = await world.elevation.waitLod0(
+          strip.x,
+          strip.z,
+          TILE_MANIFEST.lod0TimeoutMs,
+          strip,
+        );
+        if (!ok) {
+          ui.toast(
+            'Terrain unavailable',
+            'Overview height (LOD0) did not load — check network / USGS and try again.',
+          );
+          restoreMenu();
+          return;
+        }
+        world.battlefield.syncRunwayElevation();
+        const spawn = world.battlefield.startPosition();
+        world.elevation.ensureAround(spawn.x, spawn.z, strip);
+        world.terrain.update(spawn);
+        world.terrain.refresh();
+      } else {
+        const spawn = world.battlefield.startPosition();
+        world.terrain.update(spawn);
+      }
+
+      // Strip pose already seed-locked in BattlefieldSpec (shared strip rule).
+      lockedSpec = { ...spec };
 
       ui.setLoading('Spooling the engine…', 0.7);
 
@@ -412,14 +434,22 @@ async function buildWorld(
   lon: number,
   gpsAltitude: number | null = null,
   gpsAltitudeAccuracy: number | null = null,
+  spec: BattlefieldSpec | null = null,
 ): Promise<World> {
   const origin = new GeoOrigin(lat, lon);
   const elevation = new ElevationField(origin);
-  if (!origin.isWindsor && gpsAltitude != null) {
+  if (spec?.mode === 'shared') {
+    elevation.setGpsBiasEnabled(false);
+  } else if (!origin.isWindsor && gpsAltitude != null) {
     elevation.setGpsAltitude(gpsAltitude, gpsAltitudeAccuracy);
   }
   await elevation.loadWindsor();
-  const battlefield = new Battlefield(origin, elevation);
+  const battlefield = new Battlefield(
+    origin,
+    elevation,
+    spec?.stripPose ?? null,
+    spec?.seed ?? 0,
+  );
   const terrain = new TerrainRenderer(battlefield);
   return { origin, elevation, battlefield, terrain };
 }

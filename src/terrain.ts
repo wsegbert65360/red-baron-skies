@@ -3,6 +3,7 @@ import type { GeoOrigin } from './geo';
 import { ElevationField } from './elevation';
 import { ImageryLayer } from './imagery';
 import type { GraphicsBudget } from './quality';
+import { WINDSOR_STRIP, sharedStripPose } from './battlefield-spec';
 
 export interface Runway {
   cx: number;
@@ -11,6 +12,12 @@ export interface Runway {
   length: number;
   width: number;
   elevation: number;
+}
+
+export interface StripPose {
+  x: number;
+  z: number;
+  heading: number;
 }
 
 const RUNWAY_LENGTH = 820;
@@ -59,10 +66,10 @@ function skyHash(a: number, b: number, c: number): number {
 }
 
 /**
- * The battlefield owns the ground the sortie flies over. It places a grass
- * strip on the flattest ground near the cell centre, flattens the strip into
- * the height field, and exposes the blended height used by both physics and
- * terrain meshes.
+ * The battlefield owns the ground the sortie flies over. GPS / shared cells
+ * use one seed-derived shared strip (plan #25) so peers meet over the same
+ * field; Windsor keeps the native thresholds. The strip is flattened into the
+ * height field for physics and terrain meshes.
  */
 export class Battlefield {
   readonly origin: GeoOrigin;
@@ -72,10 +79,15 @@ export class Battlefield {
 
   get windsor(): boolean { return this.origin.isWindsor; }
 
-  constructor(origin: GeoOrigin, elevation: ElevationField) {
+  constructor(
+    origin: GeoOrigin,
+    elevation: ElevationField,
+    stripPose?: StripPose | null,
+    cellSeed = 0,
+  ) {
     this.origin = origin;
     this.elevation = elevation;
-    this.runway = this.chooseRunway();
+    this.runway = this.chooseRunway(stripPose, cellSeed);
     if (this.windsor) {
       // Progressive in-flight overlays (Bevy 2 km NAIP spirit). MSDIS 15 cm
       // needs a ToS-aware edge proxy — see public/windsor/SOURCES.md.
@@ -116,60 +128,32 @@ export class Battlefield {
     return { x: playerPos.x, z: playerPos.z };
   }
 
-  /** Pick a strip site on the flattest 800 m patch within 1.4 km of centre. */
-  private chooseRunway(): Runway {
+  /**
+   * Shared strip rule: pose from BattlefieldSpec / cell seed (not live DEM),
+   * so every client in the cell shares one field. Elevation is sampled at that
+   * pose once tiles arrive.
+   */
+  private chooseRunway(stripPose?: StripPose | null, cellSeed = 0): Runway {
     if (this.windsor) {
-      // The actual grass-strip thresholds from the native Windsor terrain.
-      const cx = (1125 + 1390) / 2;
-      const cz = (-1135 - 1800) / 2;
+      const pose = stripPose ?? WINDSOR_STRIP;
       return {
-        cx, cz,
-        heading: Math.atan2(265, 665),
+        cx: pose.x,
+        cz: pose.z,
+        heading: pose.heading,
         length: Math.hypot(265, 665),
         width: 56,
-        elevation: this.elevation.heightAt(cx, cz),
+        elevation: this.elevation.heightAt(pose.x, pose.z),
       };
     }
-    const candidates: Array<[number, number]> = [[0, 0]];
-    for (const r of [600, 1100]) {
-      for (let i = 0; i < 8; i++) {
-        const a = (i / 8) * Math.PI * 2;
-        candidates.push([Math.cos(a) * r, Math.sin(a) * r]);
-      }
-    }
-    let best = candidates[0];
-    let bestScore = Infinity;
-    for (const [cx, cz] of candidates) {
-      const heights: number[] = [];
-      // Denser apron probe (~65 m) so strip pick tracks finer 3DEP samples.
-      for (let i = -4; i <= 4; i++) {
-        for (let j = -4; j <= 4; j++) {
-          heights.push(this.elevation.heightAt(cx + i * 65, cz + j * 65));
-        }
-      }
-      const mean = heights.reduce((a, b) => a + b, 0) / heights.length;
-      let variance = 0;
-      for (const h of heights) variance += (h - mean) * (h - mean);
-      variance /= heights.length;
-      // Favour the centre slightly so the strip stays near the action.
-      const score = variance + Math.hypot(cx, cz) * 0.0008;
-      if (score < bestScore) {
-        bestScore = score;
-        best = [cx, cz];
-      }
-    }
-    const [cx, cz] = best;
-    // Run along the contour: perpendicular to the local uphill gradient.
-    const gx = this.elevation.heightAt(cx + 80, cz) - this.elevation.heightAt(cx - 80, cz);
-    const gz = this.elevation.heightAt(cx, cz + 80) - this.elevation.heightAt(cx, cz - 80);
-    let heading = Math.atan2(-gz, gx);
-    if (!Number.isFinite(heading)) heading = 0;
-    // Keep the strip broadly north-south for a familiar grass-field look.
-    const north = Math.atan2(0, -1);
-    const diff = Math.atan2(Math.sin(heading - north), Math.cos(heading - north));
-    if (Math.abs(diff) > Math.PI * 0.35) heading = north;
-    const elevation = this.elevation.heightAt(cx, cz);
-    return { cx, cz, heading, length: RUNWAY_LENGTH, width: RUNWAY_WIDTH, elevation };
+    const pose = stripPose ?? sharedStripPose(cellSeed);
+    return {
+      cx: pose.x,
+      cz: pose.z,
+      heading: pose.heading,
+      length: RUNWAY_LENGTH,
+      width: RUNWAY_WIDTH,
+      elevation: this.elevation.heightAt(pose.x, pose.z),
+    };
   }
 
   /** Re-sample strip elevation after DEM tiles arrive (GPS / streamed fields). */
