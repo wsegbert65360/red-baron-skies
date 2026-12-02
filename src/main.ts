@@ -41,6 +41,16 @@ function markBooted(): void {
   (window as unknown as { __rbsReady?: () => void }).__rbsReady?.();
 }
 
+/** Optional PWA shell SW — same-origin shell/assets only; never USGS tiles. */
+function registerShellServiceWorker(): void {
+  if (!('serviceWorker' in navigator)) return;
+  // Avoid SW during Vite HMR; still register under preview / production builds.
+  if (import.meta.env.DEV) return;
+  void navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch((err) => {
+    console.warn('[rbs] shell SW registration skipped', err);
+  });
+}
+
 async function boot(): Promise<void> {
   const ui = new UI();
   const canvas = document.querySelector('canvas') as HTMLCanvasElement | null;
@@ -48,6 +58,8 @@ async function boot(): Promise<void> {
     ui.showFatal('Renderer unavailable', 'No canvas element — reload in Safari.');
     return;
   }
+
+  registerShellServiceWorker();
 
   const inApp = detectInAppBrowser();
   if (inApp.inApp) {
