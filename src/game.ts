@@ -405,10 +405,17 @@ export class Game {
     if (this.isCombatMode()) {
       this.phase = 'fight';
       if (this.mode === 'shared') {
-        // AI fill only while alone; peers replace waves when they join.
-        this.spawnWave(0);
+        // AI fill only while alone; peers already in the cell → live PvP now.
+        const already = this.net?.listPeers() ?? this.netPeers;
+        if (already.length > 0) {
+          this.handlePeerRoster(already);
+        } else {
+          this.spawnWave(0);
+        }
         const via = this.net?.transport === 'relay' ? 'relay' : 'LocalLoop (multi-tab)';
         this.ui.toast('Shared cell', `${this.spec?.cellId ?? 'cell'} · ${via}`);
+        // LocalLoop hello is async — catch a peer that answered during spawnWave.
+        queueMicrotask(() => this.reconcileSharedPeers());
       } else {
         this.spawnWave(0);
         this.ui.toast('Wave 1 inbound', approachCallout(WAVES[0].approach));
@@ -487,6 +494,18 @@ export class Game {
     if (count > 0) {
       this.aiFillResumeAt = 0;
       this.waveTimer = Math.max(this.waveTimer, 999);
+      // Belt: if a race spawned AI after the first edge, clear it now.
+      if (this.enemies.length > 0) this.clearAiOpposition();
+    }
+  }
+
+  /** Pull CellSession roster if onPeers edge was missed (async LocalLoop hello). */
+  private reconcileSharedPeers(): void {
+    if (this.mode !== 'shared' || this.phase === 'over' || !this.net) return;
+    const live = this.net.listPeers();
+    if (live.length === 0) return;
+    if (this.lastPeerCount === 0 || this.enemies.length > 0 || this.netPeers.length !== live.length) {
+      this.handlePeerRoster(live);
     }
   }
 
@@ -1056,6 +1075,8 @@ export class Game {
 
   private tickNet(dt: number, player: Aircraft, fire: boolean): void {
     if (!this.net) return;
+    // Shared LocalLoop: hello/pose can land between frames — force FIGHT ON.
+    if (this.mode === 'shared') this.reconcileSharedPeers();
     this.netAcc += dt;
     const interval = 1 / NET_TICK_HZ;
     if (this.netAcc >= interval) {
