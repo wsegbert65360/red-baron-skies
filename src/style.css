@@ -2,14 +2,16 @@
   --ink: #1d1b16;
   --ink-soft: #3a352b;
   --paper: #e7dcc1;
-  --paper-dim: #c9bb9c;
+  --paper-dim: #d2c5a8;
   --red: #a8332a;
   --red-bright: #d14a35;
-  --brass: #b08a4a;
+  --brass: #c49a55;
   --olive: #4b5136;
   --sky: #9fb2b8;
   --hud: #f2e6c9;
-  --hud-dim: rgba(242, 230, 201, 0.62);
+  --hud-dim: rgba(242, 230, 201, 0.78);
+  --focus-ring: #f2e6c9;
+  --touch-min: 44px;
   --font: Georgia, 'Times New Roman', 'Palatino Linotype', serif;
   --mono: 'Courier New', ui-monospace, monospace;
 }
@@ -27,6 +29,9 @@ html, body {
   font-family: var(--font);
   -webkit-font-smoothing: antialiased;
   user-select: none;
+  /* Keep iOS from auto-zooming form fields while still allowing pinch when needed. */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
 #app { position: fixed; inset: 0; height: 100%; height: 100dvh; }
@@ -145,10 +150,12 @@ html, body {
   color: var(--paper);
   font-size: 22px;
   line-height: 1;
-  padding: 4px 8px;
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+  padding: 8px 12px;
   cursor: pointer;
 }
-html.has-safari-banner .screen { padding-top: 116px; }
+html.has-safari-banner .screen { padding-top: max(116px, calc(env(safe-area-inset-top) + 96px)); }
 #safari-banner { flex-wrap: wrap; }
 #safari-banner .safari-banner-actions { display: flex; gap: 6px; flex-shrink: 0; }
 #safari-banner .safari-banner-url {
@@ -206,7 +213,8 @@ html.has-safari-banner .screen { padding-top: 116px; }
   flex-direction: column;
   align-items: center;
   justify-content: flex-start;
-  padding: 24px;
+  padding: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right))
+    max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
   /* Phones with the in-app banner squeeze the panel: scroll, never clip. */
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
@@ -257,7 +265,8 @@ h1.title em { color: var(--red-bright); font-style: normal; }
 
 .field-row { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; }
 .field { flex: 1 1 150px; min-width: 130px; }
-.field label {
+.field label,
+.field .field-legend {
   display: block;
   font-size: 10px;
   letter-spacing: 0.2em;
@@ -267,11 +276,12 @@ h1.title em { color: var(--red-bright); font-style: normal; }
 }
 .field input, .field select {
   width: 100%;
+  min-height: var(--touch-min);
   background: rgba(10, 11, 8, 0.7);
   border: 1px solid rgba(176, 138, 74, 0.4);
   color: var(--paper);
   font-family: var(--mono);
-  font-size: 13px;
+  font-size: 16px; /* ≥16px avoids iOS focus zoom */
   padding: 9px 10px;
   outline: none;
 }
@@ -289,8 +299,19 @@ h1.title em { color: var(--red-bright); font-style: normal; }
   letter-spacing: 0.14em;
   text-transform: uppercase;
   padding: 11px 18px;
+  min-height: var(--touch-min);
   cursor: pointer;
   transition: filter 0.15s ease, transform 0.1s ease;
+}
+.btn:focus-visible,
+.field input:focus-visible,
+.field select:focus-visible,
+.mode-card:focus-visible,
+.settings-grid .toggle:focus-within,
+#safari-banner .safari-dismiss:focus-visible,
+#touch-controls .touch-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 3px;
 }
 .btn:hover { filter: brightness(1.12); }
 .btn:active { transform: translateY(1px); }
@@ -311,7 +332,12 @@ h1.title em { color: var(--red-bright); font-style: normal; }
 }
 .location-row { display: flex; gap: 8px; flex-wrap: wrap; }
 .location-label { margin: 8px 0 0; font-size: 12px; color: var(--paper-dim); letter-spacing: 0.04em; }
-.btn.compact { padding: 8px 12px; font-size: 11px; letter-spacing: 0.1em; }
+.btn.compact {
+  padding: 10px 14px;
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  min-height: var(--touch-min);
+}
 .modal-screen { z-index: 40; background: rgba(10, 12, 10, 0.78); }
 .consent-list {
   margin: 0 0 8px;
@@ -347,12 +373,18 @@ h1.title em { color: var(--red-bright); font-style: normal; }
   display: flex;
   align-items: center;
   gap: 8px;
+  min-height: var(--touch-min);
   font-size: 13px;
   color: var(--paper-dim);
   letter-spacing: 0.04em;
   cursor: pointer;
 }
-.settings-grid .toggle input { accent-color: var(--red-bright); width: 16px; height: 16px; }
+.settings-grid .toggle input {
+  accent-color: var(--red-bright);
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+}
 .field input[type="range"] {
   width: 100%;
   padding: 0;
@@ -364,11 +396,21 @@ h1.title em { color: var(--red-bright); font-style: normal; }
   border: 1px solid rgba(176, 138, 74, 0.35);
   background: rgba(10, 11, 8, 0.35);
   padding: 14px 15px;
+  min-height: var(--touch-min);
   cursor: pointer;
   transition: border-color 0.15s ease, background 0.15s ease;
+  text-align: left;
+  color: inherit;
+  font: inherit;
+  width: 100%;
+  display: block;
 }
 .mode-card:hover { border-color: rgba(176, 138, 74, 0.7); }
-.mode-card.selected { border-color: var(--red-bright); background: rgba(168, 51, 42, 0.16); }
+.mode-card.selected,
+.mode-card[aria-pressed="true"] {
+  border-color: var(--red-bright);
+  background: rgba(168, 51, 42, 0.16);
+}
 .mode-card h3 { margin: 0 0 4px; font-size: 15px; font-weight: 400; letter-spacing: 0.06em; text-transform: uppercase; }
 .mode-card p { margin: 0; font-size: 12px; color: var(--paper-dim); line-height: 1.45; }
 .note { font-size: 11px; color: var(--hud-dim); line-height: 1.55; margin-top: 16px; }
@@ -378,7 +420,6 @@ h1.title em { color: var(--red-bright); font-style: normal; }
   color: var(--hud-dim);
   line-height: 1.4;
   margin-top: 10px;
-  opacity: 0.85;
 }
 .map-credit.menu-credit { margin-top: 12px; text-align: center; }
 
@@ -494,7 +535,6 @@ h1.title em { color: var(--red-bright); font-style: normal; }
 .target-marker.offscreen .dist { color: #ffb9a8; }
 .pause-screen { background: rgba(12, 14, 12, 0.66); }
 .pause-screen .panel { width: min(540px, 100%); }
-.pause-screen .btn:focus-visible { outline: 2px solid var(--paper); outline-offset: 3px; }
 
 .guidance {
   position: absolute; left: 50%; top: 14%; transform: translateX(-50%);
@@ -514,6 +554,14 @@ h1.title em { color: var(--red-bright); font-style: normal; }
 @keyframes guidance-pulse {
   0%, 100% { opacity: 0.88; }
   50% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .roundel { animation: none; }
+  .guidance.rtb { animation: none; opacity: 1; }
+  .btn, .mode-card, #toast, #damage-flash, .bar span, .hud-bar span {
+    transition: none !important;
+  }
+  .btn:active { transform: none; }
 }
 
 #toast {
@@ -596,7 +644,9 @@ h1.title em { color: var(--red-bright); font-style: normal; }
 }
 #touch-controls .touch-actions .touch-btn {
   position: static;
-  min-height: 44px;
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+  padding: 0 10px;
   font-size: 10px;
 }
 #touch-controls .touch-btn:active,
@@ -689,8 +739,11 @@ h1.title em { color: var(--red-bright); font-style: normal; }
 }
 
 @media (max-width: 620px) {
-  .screen { padding: 14px; }
-  html.has-safari-banner .screen { padding-top: 104px; }
+  .screen {
+    padding: max(14px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right))
+      max(14px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+  }
+  html.has-safari-banner .screen { padding-top: max(104px, calc(env(safe-area-inset-top) + 88px)); }
   .panel { padding: 18px 16px; }
   .panel::before { inset: 6px; }
   h1.title { font-size: clamp(26px, 8vw, 38px); }
@@ -698,14 +751,14 @@ h1.title em { color: var(--red-bright); font-style: normal; }
   .rule { margin: 12px 0; }
   /* Three modes stay side by side so Take off remains above the fold. */
   .mode-grid, .mode-grid.modes-3 { grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
-  .mode-card { padding: 10px 8px; }
+  .mode-card { padding: 12px 8px; min-height: 48px; }
   .mode-card h3 { font-size: 11px; letter-spacing: 0.04em; }
   .mode-card p { display: none; }
   .note { display: none; }
   .field-row { gap: 8px; }
   .field { flex: 1 1 120px; min-width: 104px; }
   .btn-row { margin-top: 14px; }
-  #safari-banner { padding: 8px 10px; gap: 8px; }
+  #safari-banner { padding: 8px 10px; gap: 8px; padding-top: max(8px, env(safe-area-inset-top)); }
   #safari-banner .safari-banner-copy span { font-size: 11px; }
   .hud-value { font-size: 18px; }
   .hud-tl, .hud-tr { top: 12px; }
@@ -720,10 +773,10 @@ h1.title em { color: var(--red-bright); font-style: normal; }
     bottom: 0;
     z-index: 3;
     margin-top: 12px;
-    padding: 10px 0 4px;
+    padding: 10px 0 max(8px, env(safe-area-inset-bottom));
     background: linear-gradient(180deg, rgba(24, 24, 18, 0), rgba(24, 24, 18, 0.96) 45%);
   }
-  #ui .screen .btn-row .btn { flex: 1 1 auto; }
+  #ui .screen .btn-row .btn { flex: 1 1 auto; min-height: 48px; }
 }
 
 /* Landscape phones / short windows: drop the prose, keep the controls. */
