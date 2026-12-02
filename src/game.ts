@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { Battlefield, TerrainRenderer } from './terrain';
+import { SKY, sunDirection, type Battlefield, type TerrainRenderer } from './terrain';
 import { Aircraft, LIVERIES, loadAircraftModel } from './aircraft';
 import { AIM_ASSIST_RANGE, BULLET_LIFE, CombatSystem, gunIntercept, type CombatTarget, type HitEvent } from './combat';
 import { Pilot } from './pilot';
@@ -191,8 +191,9 @@ export class Game {
     this.renderer.shadowMap.enabled = !mobile;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
-    this.scene.background = new THREE.Color(0xa9c6da);
-    this.scene.fog = new THREE.Fog(0xaec7d6, 2200, 12800);
+    // Bevy golden_hour haze: melt far terrain into the warm horizon.
+    this.scene.background = SKY.fog.clone();
+    this.scene.fog = new THREE.Fog(SKY.fog.getHex(), SKY.fogStart, SKY.fogEnd);
 
     this.camera = new THREE.PerspectiveCamera(62, 1, 0.5, 42000);
     this.onResize();
@@ -200,10 +201,11 @@ export class Game {
     this.sizeObserver.observe(this.canvas);
     this.camera.position.set(0, 400, 0);
 
-    const hemi = new THREE.HemisphereLight(0xd7e8f4, 0x55603a, 1.15);
+    const hemi = new THREE.HemisphereLight(SKY.hemiSky, SKY.hemiGround, 1.05);
     this.scene.add(hemi);
-    const sun = new THREE.DirectionalLight(0xfff1d0, 2.45);
-    sun.position.set(-620, 980, 380);
+    const sun = new THREE.DirectionalLight(SKY.sunColor, 2.2);
+    const dir = sunDirection();
+    sun.position.copy(dir).multiplyScalar(1400);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
     sun.shadow.camera.near = 40;
@@ -1393,7 +1395,12 @@ export class Game {
     this.terrain.update(player.state.pos, new THREE.Vector3(flightFwd.x, 0, flightFwd.z));
 
     if (this.sun) {
-      this.sun.position.set(player.state.pos.x - 620, 980, player.state.pos.z + 380);
+      const dir = sunDirection();
+      this.sun.position.set(
+        player.state.pos.x + dir.x * 1400,
+        player.state.pos.y + dir.y * 1400,
+        player.state.pos.z + dir.z * 1400,
+      );
       this.sun.target.position.copy(player.state.pos);
       this.sun.target.updateMatrixWorld();
     }
