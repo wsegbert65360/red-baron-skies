@@ -51,10 +51,18 @@ export class ElevationField {
   private queued = new Set<string>();
   private active = 0;
   private maxConcurrent = 2;
+  /** Highest DEM LOD that may enqueue (quality / data-saver). */
+  private maxLevel = 2;
   // 3DEP throttles bursts and its CORS headers come and go, so a failing run
   // backs off instead of hammering the endpoint.
   private backoff = new Backoff();
   private retryTimer = 0;
+
+  /** Cap concurrent 3DEP fetches and which LODs may stream. */
+  setFetchBudget(opts: { maxLevel: number; maxConcurrent: number }): void {
+    this.maxLevel = Math.max(0, Math.min(2, Math.floor(opts.maxLevel)));
+    this.maxConcurrent = Math.max(1, Math.min(3, Math.floor(opts.maxConcurrent)));
+  }
 
   constructor(origin: GeoOrigin, levels = ELEVATION_LEVELS) {
     this.origin = origin;
@@ -126,6 +134,7 @@ export class ElevationField {
     // Midfield and detail: a 2x2 union centred on the point so the terrain
     // mesh does not run off the edge of its height data.
     for (const level of [1, 2]) {
+      if (level > this.maxLevel) continue;
       const { size } = this.levels[level];
       const ix = Math.floor((x - size / 2) / size);
       const iz = Math.floor((z - size / 2) / size);

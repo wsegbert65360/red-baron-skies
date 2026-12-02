@@ -19,6 +19,7 @@ export interface ImageryRect {
 export class ImageryLayer {
   readonly level: number;
   readonly size: number;
+  /** Nominal high-quality request edge (px). */
   readonly pixels: number;
   texture: THREE.Texture;
   rect: ImageryRect;
@@ -29,15 +30,34 @@ export class ImageryLayer {
   private backoff = new Backoff();
   private retryTimer = 0;
   private disposed = false;
+  /** Effective NAIP size after quality / data-saver scale. */
+  private fetchPixels: number;
+  private allowFetch = true;
+  private anisotropy = 8;
 
   constructor(origin: GeoOrigin, level: number, size: number, pixels: number) {
     this.origin = origin;
     this.level = level;
     this.size = size;
     this.pixels = pixels;
+    this.fetchPixels = pixels;
     this.rect = { cx: 0, cz: 0, size };
     this.fallback = proceduralTexture(level * 31 + 7);
     this.texture = this.fallback;
+  }
+
+  /**
+   * Bandwidth / quality budget. Disabling skips network; scale shrinks the
+   * USGS exportImage size (cache key includes pixels).
+   */
+  setBudget(opts: { scale: number; enabled: boolean; anisotropy?: number }): void {
+    const scaled = Math.max(256, Math.round(this.pixels * THREE.MathUtils.clamp(opts.scale, 0.35, 1)));
+    this.fetchPixels = Math.max(256, Math.round(scaled / 64) * 64);
+    this.allowFetch = opts.enabled;
+    if (opts.anisotropy != null) {
+      this.anisotropy = opts.anisotropy;
+      this.texture.anisotropy = opts.anisotropy;
+    }
   }
 
   /** Move the layer centre, snapped so panning reuses requests. */
@@ -52,16 +72,17 @@ export class ImageryLayer {
 
   /** Load (or reload) the layer at its current centre. */
   async load(): Promise<void> {
-    if (this.disposed || this.loading || !this.backoff.ready) return;
+    if (this.disposed || this.loading || !this.allowFetch || !this.backoff.ready) return;
     const { cx, cz, size } = this.rect;
-    const key = `naip:${this.origin.lat}:${this.origin.lon}:${this.level}:${cx.toFixed(1)}:${cz.toFixed(1)}:${this.pixels}`;
+    const px = this.fetchPixels;
+    const key = `naip:${this.origin.lat}:${this.origin.lon}:${this.level}:${cx.toFixed(1)}:${cz.toFixed(1)}:${px}`;
     this.loading = true;
     try {
       let blob = await cacheGetBlob(key);
       if (!blob) {
         const b = this.origin.mercatorBounds(cx, cz, size);
         const url = `${NAIP_URL}?bbox=${b.minX},${b.minY},${b.maxX},${b.maxY}` +
-          `&bboxSR=3857&imageSR=3857&size=${this.pixels},${this.pixels}` +
+          `&bboxSR=3857&imageSR=3857&size=${px},${px}` +
           `&format=jpg&interpolation=RSP_BilinearInterpolation&f=image`;
         const controller = new AbortController();
         const timer = window.setTimeout(() => controller.abort(), 22000);
@@ -87,7 +108,7 @@ export class ImageryLayer {
       texture.wrapT = THREE.ClampToEdgeWrapping;
       texture.minFilter = THREE.LinearMipmapLinearFilter;
       texture.magFilter = THREE.LinearFilter;
-      texture.anisotropy = 8;
+      texture.anisotropy = this.anisotropy;
       texture.generateMipmaps = true;
       texture.needsUpdate = true;
       const old = this.texture;
