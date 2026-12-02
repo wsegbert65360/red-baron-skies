@@ -1462,9 +1462,9 @@ export class Game {
       this.sun.target.updateMatrixWorld();
     }
 
-    // Refresh DEM more often so strip corridor / under-aircraft detail keeps up.
+    // Refresh DEM more often so ~2 m near-field / strip corridor keep up.
     const moved = Math.hypot(player.state.pos.x - this.lastElevation.x, player.state.pos.z - this.lastElevation.y);
-    if (moved > 220) {
+    if (moved > 160) {
       this.lastElevation.set(player.state.pos.x, player.state.pos.z);
       if (!this.battlefield.windsor) {
         const focus = this.battlefield.lodFocus(player.state.pos, flightFwd);

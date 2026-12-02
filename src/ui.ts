@@ -76,6 +76,10 @@ export interface MenuChoice {
   enableTilt: boolean;
   source: 'windsor' | 'gps' | 'pin';
   gpsAccuracy: number | null;
+  /** Device GPS altitude (metres) when available; null for pin / Windsor. */
+  gpsAltitude: number | null;
+  /** Vertical accuracy from GeolocationCoordinates.altitudeAccuracy. */
+  gpsAltitudeAccuracy: number | null;
   settings: GameSettings;
 }
 
@@ -124,6 +128,8 @@ export class UI {
   private locationLabel = 'Windsor, MO (default)';
   private locationSource: 'windsor' | 'gps' | 'pin' = 'windsor';
   private gpsAccuracy: number | null = null;
+  private gpsAltitude: number | null = null;
+  private gpsAltitudeAccuracy: number | null = null;
   private settings: GameSettings = loadSettings();
   private onStart: ((choice: MenuChoice) => void) | null = null;
   /** Sync hook from Take off gesture — arm tilt/orientation before any await. */
@@ -255,6 +261,8 @@ export class UI {
       if (Number.isFinite(lonInput.valueAsNumber)) this.lon = lonInput.valueAsNumber;
       this.locationSource = 'pin';
       this.gpsAccuracy = null;
+      this.gpsAltitude = null;
+      this.gpsAltitudeAccuracy = null;
       this.locationLabel = `Pinned ${this.lat.toFixed(4)}, ${this.lon.toFixed(4)}`;
       locationLabel.textContent = this.locationLabel;
     };
@@ -268,6 +276,8 @@ export class UI {
       lonInput.value = String(this.lon);
       this.locationSource = 'windsor';
       this.gpsAccuracy = null;
+      this.gpsAltitude = null;
+      this.gpsAltitudeAccuracy = null;
       this.locationLabel = 'Windsor, MO (default)';
       locationLabel.textContent = this.locationLabel;
     });
@@ -306,6 +316,8 @@ export class UI {
         enableTilt,
         source: this.locationSource,
         gpsAccuracy: this.gpsAccuracy,
+        gpsAltitude: this.locationSource === 'gps' ? this.gpsAltitude : null,
+        gpsAltitudeAccuracy: this.locationSource === 'gps' ? this.gpsAltitudeAccuracy : null,
         settings: cloneSettings(this.settings),
       };
       this.pendingChoice = choice;
@@ -345,6 +357,8 @@ export class UI {
       this.hideConsent();
       this.locationSource = 'pin';
       this.gpsAccuracy = null;
+      this.gpsAltitude = null;
+      this.gpsAltitudeAccuracy = null;
       this.setLocationFields(this.lat, this.lon, `Pinned ${this.lat.toFixed(4)}, ${this.lon.toFixed(4)}`);
       this.toast('Pin a location', 'Edit lat/lon or keep the current pin');
       (this.menu.querySelector('#lat') as HTMLInputElement | null)?.focus();
@@ -353,6 +367,8 @@ export class UI {
       this.hideConsent();
       this.locationSource = 'windsor';
       this.gpsAccuracy = null;
+      this.gpsAltitude = null;
+      this.gpsAltitudeAccuracy = null;
       this.setLocationFields(WINDSOR.lat, WINDSOR.lon, 'Windsor, MO (default)');
     });
     return screen;
@@ -464,7 +480,12 @@ export class UI {
         this.lon = pos.coords.longitude;
         this.locationSource = 'gps';
         this.gpsAccuracy = accuracy;
-        const label = `GPS ±${Math.round(accuracy)} m`;
+        const alt = pos.coords.altitude;
+        this.gpsAltitude = alt != null && Number.isFinite(alt) ? alt : null;
+        const altAcc = pos.coords.altitudeAccuracy;
+        this.gpsAltitudeAccuracy = altAcc != null && Number.isFinite(altAcc) ? altAcc : null;
+        const altNote = this.gpsAltitude != null ? ` · alt ${Math.round(this.gpsAltitude)} m` : '';
+        const label = `GPS ±${Math.round(accuracy)} m${altNote}`;
         this.setLocationFields(this.lat, this.lon, label);
         if (accuracy > 120) {
           this.toast('GPS is coarse', `±${Math.round(accuracy)} m — confirm or pin instead`);
@@ -503,12 +524,16 @@ export class UI {
       screen.remove();
       this.locationSource = 'pin';
       this.gpsAccuracy = null;
+      this.gpsAltitude = null;
+      this.gpsAltitudeAccuracy = null;
       this.setLocationFields(this.lat, this.lon, `Pinned ${this.lat.toFixed(4)}, ${this.lon.toFixed(4)}`);
     });
     screen.querySelector('[data-acc="windsor"]')?.addEventListener('click', () => {
       screen.remove();
       this.locationSource = 'windsor';
       this.gpsAccuracy = null;
+      this.gpsAltitude = null;
+      this.gpsAltitudeAccuracy = null;
       this.setLocationFields(WINDSOR.lat, WINDSOR.lon, 'Windsor, MO (default)');
     });
   }
@@ -541,7 +566,7 @@ export class UI {
       <div class="stat"><div class="k">Origin</div><div class="v mono">${data.spec.origin.lat.toFixed(4)}, ${data.spec.origin.lon.toFixed(4)}</div></div>
     `;
     note.textContent = data.spec.source === 'gps' && data.spec.gpsAccuracy != null
-      ? `GPS ±${Math.round(data.spec.gpsAccuracy)} m · cell locks at takeoff · surroundings stream while you fly. ${MAP_ATTRIBUTION}.`
+      ? `GPS ±${Math.round(data.spec.gpsAccuracy)} m · denser USGS 3DEP height (~2 m near strip) · cell locks at takeoff. ${MAP_ATTRIBUTION}.`
       : `Cell locks at takeoff. Surroundings stream while you fly. ${MAP_ATTRIBUTION}.`;
     const go = this.briefing.querySelector('[data-brief="go"]') as HTMLButtonElement;
     const back = this.briefing.querySelector('[data-brief="back"]') as HTMLButtonElement;
