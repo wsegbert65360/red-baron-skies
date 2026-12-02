@@ -33,6 +33,7 @@ import {
   resolveBudget,
   type GraphicsBudget,
 } from './quality';
+import { configureTileBudget, resetSessionBudget } from './tile-budget';
 import type { BattlefieldSpec } from './battlefield-spec';
 import {
   CellSession,
@@ -287,6 +288,7 @@ export class Game {
   /** Pixel ratio, shadows, LOD/imagery budgets — sky / liveries untouched. */
   private applyGraphics(budget: GraphicsBudget): void {
     this.graphics = budget;
+    configureTileBudget({ dataSaver: this.settings.dataSaver });
     const cap = isMobilePointer()
       ? Math.min(budget.pixelRatio, 1.25)
       : budget.pixelRatio;
@@ -371,6 +373,8 @@ export class Game {
   }
 
   async start(): Promise<void> {
+    resetSessionBudget();
+    configureTileBudget({ dataSaver: this.settings.dataSaver });
     this.model = await loadAircraftModel();
     if (this.stopped) return;
     this.input.beginFlight();
