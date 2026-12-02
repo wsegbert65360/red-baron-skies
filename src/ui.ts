@@ -179,27 +179,27 @@ export class UI {
         <h1 class="title">Red Baron <em>Skies</em></h1>
         <p class="subtitle">Windsor, Missouri</p>
         <div class="rule"></div>
-        <div class="mode-grid modes-4">
-          <div class="mode-card selected" data-mode="sortie">
+        <div class="mode-grid modes-4" role="group" aria-label="Flight mode">
+          <button type="button" class="mode-card selected" data-mode="sortie" aria-pressed="true">
             <h3>Sortie</h3>
             <p>Four waves over the real landscape. Survive and land at base.</p>
-          </div>
-          <div class="mode-card" data-mode="takeoff">
+          </button>
+          <button type="button" class="mode-card" data-mode="takeoff" aria-pressed="false">
             <h3>Takeoff</h3>
             <p>Roll, climb, and get airborne cleanly.</p>
-          </div>
-          <div class="mode-card" data-mode="landing">
+          </button>
+          <button type="button" class="mode-card" data-mode="landing" aria-pressed="false">
             <h3>Landing</h3>
             <p>Fly the approach and stop on the strip.</p>
-          </div>
-          <div class="mode-card" data-mode="shared">
+          </button>
+          <button type="button" class="mode-card" data-mode="shared" aria-pressed="false">
             <h3>Shared</h3>
             <p>Join a GPS cell with 2–4 pilots. Location stays on-device; peers see ENU only.</p>
-          </div>
+          </button>
         </div>
         <div class="field-row" style="margin-top:16px">
           <div class="field">
-            <label>Difficulty</label>
+            <label for="difficulty">Difficulty</label>
             <select id="difficulty">
               <option value="recruit">Recruit</option>
               <option value="pilot" selected>Pilot</option>
@@ -210,41 +210,45 @@ export class UI {
         </div>
         <div class="field-row">
           <div class="field">
-            <label>Battlefield</label>
-            <div class="location-row">
+            <span class="field-legend" id="battlefield-label">Battlefield</span>
+            <div class="location-row" role="group" aria-labelledby="battlefield-label">
               <button type="button" class="btn ghost compact" id="use-gps">Use GPS</button>
               <button type="button" class="btn ghost compact" id="use-windsor">Windsor</button>
             </div>
-            <p class="location-label" id="location-label">Windsor, MO (default)</p>
+            <p class="location-label" id="location-label" aria-live="polite">Windsor, MO (default)</p>
           </div>
         </div>
         <div class="field-row">
           <div class="field">
-            <label>Latitude</label>
-            <input id="lat" min="-85" max="85" required type="number" step="any" value="${WINDSOR.lat}" />
+            <label for="lat">Latitude</label>
+            <input id="lat" min="-85" max="85" required type="number" step="any" inputmode="decimal" value="${WINDSOR.lat}" />
           </div>
           <div class="field">
-            <label>Longitude</label>
-            <input id="lon" min="-180" max="180" required type="number" step="any" value="${WINDSOR.lon}" />
+            <label for="lon">Longitude</label>
+            <input id="lon" min="-180" max="180" required type="number" step="any" inputmode="decimal" value="${WINDSOR.lon}" />
           </div>
         </div>
         <div class="btn-row">
-          <button class="btn" id="start">Take off</button>
+          <button class="btn" id="start" type="button">Take off</button>
           <button class="btn ghost" type="button" id="menu-settings">Settings</button>
         </div>
-        <p class="pad-note" id="menu-pad-status">Xbox controller: press any button to connect</p>
+        <p class="pad-note" id="menu-pad-status" aria-live="polite">Xbox controller: press any button to connect</p>
         <p class="note">Start at Windsor, enter coordinates, or tap Use GPS (consent first).<br/>Xbox: left stick fly · right stick look · RT fire · A/LT throttle · LB/RB rudder<br/>Keyboard: W/↑ nose down · S/↓ climb · Shift/Ctrl throttle · Space fire<br/>On iPhone, hold the phone comfortably and allow motion when prompted. Tap LEVEL to recalibrate.</p>
         <p class="map-credit menu-credit">${MAP_ATTRIBUTION}</p>
       </div>
     `;
     this.root.appendChild(screen);
 
-    const cards = screen.querySelectorAll('.mode-card');
+    const cards = screen.querySelectorAll<HTMLButtonElement>('.mode-card');
     cards.forEach((card) => {
       card.addEventListener('click', () => {
-        cards.forEach((c) => c.classList.remove('selected'));
+        cards.forEach((c) => {
+          c.classList.remove('selected');
+          c.setAttribute('aria-pressed', 'false');
+        });
         card.classList.add('selected');
-        this.mode = (card as HTMLElement).dataset.mode as Mode;
+        card.setAttribute('aria-pressed', 'true');
+        this.mode = card.dataset.mode as Mode;
       });
     });
 
@@ -332,7 +336,7 @@ export class UI {
     const screen = document.createElement('div');
     screen.className = 'screen modal-screen hidden';
     screen.innerHTML = `
-      <div class="panel" role="dialog" aria-labelledby="gps-consent-title">
+      <div class="panel" role="dialog" aria-modal="true" aria-labelledby="gps-consent-title">
         <div class="eyebrow">Location</div>
         <h1 class="title" id="gps-consent-title">Use your location?</h1>
         <p class="subtitle">We centre a playable GPS cell on your position. Raw coordinates stay on this device — peers only see relative ENU metres inside the cell.</p>
@@ -378,7 +382,7 @@ export class UI {
     const screen = document.createElement('div');
     screen.className = 'screen modal-screen hidden';
     screen.innerHTML = `
-      <div class="panel" role="dialog" aria-labelledby="briefing-title">
+      <div class="panel" role="dialog" aria-modal="true" aria-labelledby="briefing-title">
         <div class="eyebrow">Briefing</div>
         <h1 class="title" id="briefing-title">Sortie</h1>
         <p class="subtitle" id="briefing-place"></p>
@@ -398,7 +402,7 @@ export class UI {
     const screen = document.createElement('div');
     screen.className = 'screen modal-screen hidden';
     screen.innerHTML = `
-      <div class="panel" role="dialog" aria-labelledby="settings-title">
+      <div class="panel" role="dialog" aria-modal="true" aria-labelledby="settings-title">
         <div class="eyebrow">Shell</div>
         <h1 class="title" id="settings-title">Settings</h1>
         <p class="subtitle">Changes apply immediately</p>
@@ -413,16 +417,16 @@ export class UI {
         </div>
         <div class="field-row" style="margin-top:14px">
           <div class="field">
-            <label>Sensitivity <span data-set-label="sensitivity">1.00</span></label>
-            <input type="range" min="0.5" max="1.5" step="0.05" data-set="sensitivity" />
+            <label for="set-sensitivity">Sensitivity <span data-set-label="sensitivity">1.00</span></label>
+            <input id="set-sensitivity" type="range" min="0.5" max="1.5" step="0.05" data-set="sensitivity" />
           </div>
           <div class="field">
-            <label>Volume <span data-set-label="volume">80%</span></label>
-            <input type="range" min="0" max="1" step="0.05" data-set="volume" />
+            <label for="set-volume">Volume <span data-set-label="volume">80%</span></label>
+            <input id="set-volume" type="range" min="0" max="1" step="0.05" data-set="volume" />
           </div>
           <div class="field">
-            <label>Quality <span data-set-label="quality">Auto</span></label>
-            <select data-set="quality">
+            <label for="set-quality">Quality <span data-set-label="quality">Auto</span></label>
+            <select id="set-quality" data-set="quality">
               <option value="auto">Auto (FPS)</option>
               <option value="high">High</option>
               <option value="medium">Medium</option>
@@ -454,10 +458,12 @@ export class UI {
 
   private openGpsConsent(): void {
     this.consent.classList.remove('hidden');
+    this.focusDialog(this.consent, '[data-consent="allow"]');
   }
 
   private hideConsent(): void {
     this.consent.classList.add('hidden');
+    (this.menu.querySelector('#use-gps') as HTMLButtonElement | null)?.focus();
   }
 
   private requestGps(): void {
@@ -507,7 +513,7 @@ export class UI {
     screen.id = 'gps-accuracy';
     screen.className = 'screen modal-screen';
     screen.innerHTML = `
-      <div class="panel" role="dialog" aria-labelledby="gps-acc-title">
+      <div class="panel" role="dialog" aria-modal="true" aria-labelledby="gps-acc-title">
         <div class="eyebrow">Accuracy</div>
         <h1 class="title" id="gps-acc-title">GPS is approximate</h1>
         <p class="subtitle">Reported accuracy ±${Math.round(accuracy)} m. The cell still locks, but the strip may sit off your real surroundings.</p>
@@ -519,6 +525,7 @@ export class UI {
       </div>
     `;
     this.root.appendChild(screen);
+    this.focusDialog(screen, '[data-acc="ok"]');
     screen.querySelector('[data-acc="ok"]')?.addEventListener('click', () => screen.remove());
     screen.querySelector('[data-acc="pin"]')?.addEventListener('click', () => {
       screen.remove();
@@ -582,6 +589,7 @@ export class UI {
       this.briefing.classList.add('hidden');
       onBack();
     });
+    this.focusDialog(this.briefing, '[data-brief="go"]');
   }
 
   hideBriefing(): void {
@@ -593,12 +601,25 @@ export class UI {
     this.syncSettingsForm();
     this.settingsScreen.classList.remove('hidden');
     if (from === 'pause') this.pauseScreen.classList.add('hidden');
+    this.focusDialog(this.settingsScreen, '[data-set="invertY"]');
   }
 
   private closeSettings(): void {
     const from = this.settingsScreen.dataset.from;
     this.settingsScreen.classList.add('hidden');
-    if (from === 'pause') this.pauseScreen.classList.remove('hidden');
+    if (from === 'pause') {
+      this.pauseScreen.classList.remove('hidden');
+      this.focusDialog(this.pauseScreen, '[data-flight="resume"]');
+      return;
+    }
+    (this.menu.querySelector('#menu-settings') as HTMLButtonElement | null)?.focus();
+  }
+
+  /** Move keyboard focus into a newly shown dialog without scrolling the canvas. */
+  private focusDialog(root: HTMLElement, selector: string): void {
+    queueMicrotask(() => {
+      root.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
+    });
   }
 
   private syncSettingsForm(): void {
@@ -726,12 +747,12 @@ export class UI {
       <div id="crosshair"><span class="ring"></span><span class="dot"></span></div>
       <div id="map-credit" class="map-credit hud-credit" aria-label="Map attribution">${MAP_ATTRIBUTION}</div>
       <div id="hint">Xbox: stick fly · RT fire · LS click / T next target · B unjam · RS click view · Menu pause</div>
-      <div id="touch-controls">
+      <div id="touch-controls" role="toolbar" aria-label="Flight touch controls">
         <button type="button" class="touch-btn" data-touch="throttle-up" aria-label="Throttle up">THR+</button>
         <button type="button" class="touch-btn" data-touch="throttle-down" aria-label="Throttle down">THR−</button>
         <button type="button" class="touch-btn fire" data-touch="fire" aria-label="Fire guns">FIRE</button>
         <button type="button" class="touch-btn calibrate" data-touch="calibrate" aria-label="Calibrate tilt">LEVEL</button>
-        <div class="touch-actions">
+        <div class="touch-actions" role="group" aria-label="Flight actions">
           <button type="button" class="touch-btn" data-touch="target" aria-label="Cycle target">TGT</button>
           <button type="button" class="touch-btn" data-touch="view" aria-label="Switch camera">VIEW</button>
           <button type="button" class="touch-btn" data-touch="pause" aria-label="Pause or resume" aria-pressed="false">PAUSE</button>
@@ -741,7 +762,7 @@ export class UI {
           <span class="touch-stick-knob"></span>
           <span class="touch-stick-label">DRAG</span>
         </div>
-        <div class="touch-stick-hint">Tilt or drag left · tip toward you = climb · LEVEL · FIRE</div>
+        <div class="touch-stick-hint" id="touch-stick-hint">Tilt or drag left · tip toward you = climb · LEVEL · FIRE</div>
       </div>
     `;
     this.root.appendChild(hud);
@@ -752,7 +773,7 @@ export class UI {
   /** Show DRAG pad clearly when tilt is denied; soften it when tilt works. */
   setTouchStickMode(mode: 'tilt' | 'drag'): void {
     const pad = this.hud.querySelector('.touch-stick-pad');
-    const hint = this.hud.querySelector('.touch-stick-hint');
+    const hint = this.hud.querySelector('#touch-stick-hint') ?? this.hud.querySelector('.touch-stick-hint');
     if (pad) pad.classList.toggle('emphasized', mode === 'drag');
     if (hint) {
       hint.textContent = mode === 'drag'
@@ -812,7 +833,7 @@ export class UI {
     const screen = document.createElement('div');
     screen.className = 'screen pause-screen hidden';
     screen.innerHTML = `
-      <div class="panel" role="dialog" aria-labelledby="pause-title">
+      <div class="panel" role="dialog" aria-modal="true" aria-labelledby="pause-title">
         <h1 class="title" id="pause-title">Flight paused</h1>
         <div class="btn-row">
           <button class="btn" type="button" data-flight="resume">Resume</button>
@@ -839,7 +860,12 @@ export class UI {
 
   setPaused(paused: boolean): void {
     this.pauseScreen.classList.toggle('hidden', !paused);
-    if (paused) this.pauseScreen.querySelector<HTMLButtonElement>('[data-flight="resume"]')?.focus();
+    const pauseBtn = this.hud.querySelector<HTMLButtonElement>('[data-touch="pause"]');
+    if (pauseBtn) {
+      pauseBtn.setAttribute('aria-pressed', String(paused));
+      pauseBtn.textContent = paused ? 'RESUME' : 'PAUSE';
+    }
+    if (paused) this.focusDialog(this.pauseScreen, '[data-flight="resume"]');
   }
 
   private buildDebrief(): HTMLElement {
@@ -882,6 +908,7 @@ export class UI {
 
   setLoading(text: string, progress: number): void {
     this.loading.classList.remove('fatal');
+    this.loading.setAttribute('aria-busy', 'true');
     this.loadingText.textContent = text;
     this.loadingBar.style.width = `${Math.round(progress * 100)}%`;
     this.loadingBar.parentElement?.classList.remove('hidden');
@@ -889,10 +916,12 @@ export class UI {
 
   hideLoading(): void {
     this.loading.classList.add('hidden');
+    this.loading.setAttribute('aria-busy', 'false');
   }
 
   showLoading(): void {
     this.loading.classList.remove('hidden', 'fatal');
+    this.loading.setAttribute('aria-busy', 'true');
   }
 
   /**
@@ -906,6 +935,7 @@ export class UI {
   ): void {
     this.loading.classList.remove('hidden');
     this.loading.classList.add('fatal');
+    this.loading.setAttribute('aria-busy', 'false');
     this.loadingBar.parentElement?.classList.add('hidden');
     this.loadingText.innerHTML = '';
     const head = document.createElement('strong');
@@ -974,10 +1004,13 @@ export class UI {
     if (document.getElementById('safari-banner')) return;
     const banner = document.createElement('div');
     banner.id = 'safari-banner';
+    banner.setAttribute('role', 'region');
+    banner.setAttribute('aria-label', 'Open in Safari');
 
     const copyBlock = document.createElement('div');
     copyBlock.className = 'safari-banner-copy';
     const title = document.createElement('strong');
+    title.id = 'safari-banner-title';
     title.textContent = 'Open in Safari to play';
     const explain = document.createElement('span');
     explain.textContent = `${appName}’s browser often blocks 3D and tilt. Copy the link into Safari.`;

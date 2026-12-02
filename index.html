@@ -14,12 +14,12 @@
     <div id="app">
       <canvas id="scene"></canvas>
       <div id="ui"></div>
-      <div id="loading">
+      <div id="loading" role="status" aria-live="polite" aria-busy="true">
         <div class="loading-inner">
-          <div class="roundel"></div>
+          <div class="roundel" aria-hidden="true"></div>
           <h1>Red Baron Skies</h1>
           <p id="loading-text">Warming the rotary engine…</p>
-          <div class="bar"><span id="loading-bar"></span></div>
+          <div class="bar" aria-hidden="true"><span id="loading-bar"></span></div>
         </div>
       </div>
     </div>
