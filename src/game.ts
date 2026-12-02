@@ -436,11 +436,27 @@ export class Game {
     const peerPaint = PEER_LIVERIES[Math.floor(Math.random() * PEER_LIVERIES.length)];
     this.lastPeerCount = 0;
     this.aiFillResumeAt = 0;
+    // Peers render here until their first live pose lands — this client's spawn
+    // on the strip, not a fixed altitude below the terrain (a backgrounded tab
+    // is auto-paused and never sends a pose).
+    const spawn = this.player?.state;
+    const spawnAtt = spawn ? attitude(spawn) : null;
     this.net = new CellSession({
       cellId: this.spec.cellId,
       name: 'Pilot',
       // Local mesh stays crimson; advertised livery is what peers render for us.
       livery: peerPaint,
+      spawnPose: spawn && spawnAtt ? {
+        x: spawn.pos.x,
+        y: spawn.pos.y,
+        z: spawn.pos.z,
+        yaw: spawnAtt.heading,
+        pitch: spawnAtt.pitch,
+        roll: spawnAtt.bank,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+      } : undefined,
       onPeers: (peers) => {
         this.handlePeerRoster(peers);
       },

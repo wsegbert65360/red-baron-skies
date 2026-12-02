@@ -48,10 +48,22 @@ interface LeaveFrame {
 
 type Frame = HelloFrame | PoseFrame | KillFrame | LeaveFrame;
 
+export interface SpawnPose {
+  x: number; y: number; z: number;
+  yaw: number; pitch: number; roll: number;
+  vx: number; vy: number; vz: number;
+}
+
 export interface LocalLoopOptions {
   cellId: string;
   name?: string;
   livery?: string;
+  /**
+   * Where this client starts. Peers that have not sent a live pose yet render
+   * here, so a paused/heavily throttled tab does not sit at a fixed altitude
+   * below the terrain.
+   */
+  spawnPose?: SpawnPose;
   onPeers?: (peers: RemoteSnapshot[]) => void;
   onStatus?: (status: 'alone' | 'joined', detail?: string) => void;
   onKill?: (attackerId: string, targetId: string, cause?: string) => void;
@@ -63,6 +75,7 @@ export class LocalLoop {
   private readonly name: string;
   private readonly cellId: string;
   private readonly livery: string;
+  private readonly fallbackPose: QuantizedPose;
   private readonly channel: BroadcastChannel | null;
   private peers = new Map<string, RemoteSnapshot>();
   private onPeers?: (peers: RemoteSnapshot[]) => void;
@@ -75,6 +88,9 @@ export class LocalLoop {
     this.name = opts.name ?? 'Pilot';
     this.livery = opts.livery
       ?? PEER_LIVERIES[Math.floor(Math.random() * PEER_LIVERIES.length)];
+    this.fallbackPose = opts.spawnPose
+      ? quantizePose(opts.spawnPose)
+      : quantizePose({ x: 0, y: 80, z: 0, yaw: 0, pitch: 0, roll: 0, vx: 0, vy: 0, vz: 0 });
     this.onPeers = opts.onPeers;
     this.onStatus = opts.onStatus;
     this.onKill = opts.onKill;
@@ -162,9 +178,7 @@ export class LocalLoop {
       this.peers.set(frame.id, {
         id: frame.id,
         name: frame.name,
-        pose: prior?.pose ?? quantizePose({
-          x: 0, y: 80, z: 0, yaw: 0, pitch: 0, roll: 0, vx: 0, vy: 0, vz: 0,
-        }),
+        pose: prior?.pose ?? { ...this.fallbackPose },
         fire: prior?.fire ?? false,
         health: prior?.health ?? 1,
         spawnGuard: prior?.spawnGuard ?? 8,

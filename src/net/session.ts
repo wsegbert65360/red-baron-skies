@@ -2,7 +2,7 @@
  * Shared-mode cell session: LocalLoop (multi-tab) or NetClient (cross-browser relay).
  */
 
-import { LocalLoop } from './local-loop';
+import { LocalLoop, type SpawnPose } from './local-loop';
 import { NetClient, type NetStatus } from './client';
 import {
   relayUrlForCell,
@@ -16,6 +16,8 @@ export interface CellSessionOptions {
   cellId: string;
   name?: string;
   livery?: string;
+  /** LocalLoop placeholder pose until a peer's first live pose arrives. */
+  spawnPose?: SpawnPose;
   /** Override relay base (otherwise ?relay= / VITE_RELAY_URL). */
   relayUrl?: string | null;
   onPeers?: (peers: RemoteSnapshot[]) => void;
@@ -47,6 +49,7 @@ export class CellSession {
         cellId: opts.cellId,
         name: opts.name,
         livery: opts.livery,
+        spawnPose: opts.spawnPose,
         onPeers: opts.onPeers,
         onStatus: opts.onStatus,
         onKill: opts.onKill,
