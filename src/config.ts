@@ -114,8 +114,8 @@ export const GUNS: GunParams = {
 /** Seconds of idle stop-on-strip before ammo and jam clear. */
 export const REARM_SECONDS = 3.0;
 
-/** Defeat camera hang after player airframe breakup / crash (Bevy ~5 s). */
-export const DEFEAT_SETTLE = 5.0;
+/** Defeat camera hang after player airframe breakup / crash (Bevy wreck settle). */
+export const DEFEAT_SETTLE = 7.5;
 
 export interface DamageParams {
   engine: number;

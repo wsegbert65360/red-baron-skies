@@ -8,12 +8,13 @@ export interface ElevationLevel {
   n: number;
 }
 
-// Three nested LODs matching the native game's spirit: a 16 km overview, a
-// 4 km midfield and a 1 km detail field. 3DEP returns 16-bit metres.
+// Three nested LODs toward Bevy ground density: 16 km overview, 4 km midfield,
+// 1 km detail. Finer n on mid/detail (~21 m / ~5.3 m) vs prior ~32 / ~8 m.
+// Still USGS 3DEP — keep tile sizes modest for browser + Freebuff budgets.
 export const ELEVATION_LEVELS: ElevationLevel[] = [
   { size: 16384, n: 129 },
-  { size: 4096, n: 129 },
-  { size: 1024, n: 129 },
+  { size: 4096, n: 193 },
+  { size: 1024, n: 193 },
 ];
 
 interface Block {
@@ -49,7 +50,7 @@ export class ElevationField {
   private queue: Block[] = [];
   private queued = new Set<string>();
   private active = 0;
-  private maxConcurrent = 1;
+  private maxConcurrent = 2;
   // 3DEP throttles bursts and its CORS headers come and go, so a failing run
   // backs off instead of hammering the endpoint.
   private backoff = new Backoff();

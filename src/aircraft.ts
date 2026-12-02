@@ -15,7 +15,7 @@ export interface Livery {
 }
 
 export const LIVERIES: Record<string, Livery> = {
-  // Match Bevy red_player: solid crimson Dr.I.
+  // Match Bevy red_player: solid crimson Dr.I + Iron Cross markings.
   player: { name: 'Crimson', tint: 0xb01a14, strength: 1, replace: true, paint: 'red_player' },
   tan: { name: 'Tan', tint: 0xb79a63, strength: 0.55, paint: 'tan_enemy' },
   olive: { name: 'Olive', tint: 0x4b5136, strength: 0.55, paint: 'olive_enemy' },
@@ -27,16 +27,13 @@ export const LIVERIES: Record<string, Livery> = {
 const paintTextures = new Map<string, Promise<THREE.Texture | null>>();
 const paints = new Map<string, THREE.Texture>();
 
-/** Mesh/material names that should receive livery paint (Bevy `fabric`). */
-const PAINTABLE = new Set([
-  'fabric',
-  // gltf-transform --palette merges untextured materials into PaletteMaterial*;
-  // the airframe block is always PaletteMaterial001 on our Draco web build.
-  'palettematerial001',
-]);
-
+/**
+ * Mesh/material names that should receive livery paint (Bevy `fabric`).
+ * Keep PaletteMaterial* for older Draco builds that ran with --palette.
+ */
 function isPaintableMaterial(material: THREE.Material): boolean {
-  return PAINTABLE.has((material.name || '').toLowerCase());
+  const name = (material.name || '').toLowerCase();
+  return name === 'fabric' || name.startsWith('palettematerial');
 }
 
 function loadPaint(name: string): Promise<THREE.Texture | null> {
@@ -46,7 +43,9 @@ function loadPaint(name: string): Promise<THREE.Texture | null> {
     .then((texture) => {
       texture.colorSpace = THREE.SRGBColorSpace;
       texture.flipY = false;
-      texture.anisotropy = 4;
+      texture.anisotropy = 8;
+      texture.wrapS = THREE.ClampToEdgeWrapping;
+      texture.wrapT = THREE.ClampToEdgeWrapping;
       paints.set(name, texture);
       return texture;
     }, () => {
@@ -55,6 +54,15 @@ function loadPaint(name: string): Promise<THREE.Texture | null> {
     });
   paintTextures.set(name, promise);
   return promise;
+}
+
+/** Ensure paint JPGs are decoded before the first Aircraft is built. */
+export async function preloadLiveries(): Promise<void> {
+  await Promise.all(
+    Object.values(LIVERIES)
+      .filter((livery) => livery.paint)
+      .map((livery) => loadPaint(livery.paint!)),
+  );
 }
 
 let template: THREE.Group | null = null;
@@ -79,6 +87,7 @@ export function loadAircraftModel(
     const draco = new DRACOLoader();
     draco.setDecoderPath(`${import.meta.env.BASE_URL}draco/`);
     loader.setDRACOLoader(draco);
+    void preloadLiveries();
     loader.load(
       url,
       (gltf) => {
@@ -93,7 +102,8 @@ export function loadAircraftModel(
             mesh.receiveShadow = false;
           }
         });
-        resolve(template);
+        // Wait for paints so the player Dr.I never boots beige then pops red.
+        void preloadLiveries().then(() => resolve(template!), () => resolve(template!));
       },
       undefined,
       (err) => {
@@ -105,9 +115,6 @@ export function loadAircraftModel(
       },
     );
   });
-  for (const livery of Object.values(LIVERIES)) {
-    if (livery.paint) void loadPaint(livery.paint);
-  }
   return loadPromise;
 }
 
@@ -146,6 +153,11 @@ export class Aircraft {
     this.sync();
   }
 
+  /** Named mesh lookup for wreck breakup (Bevy node names). */
+  part(name: string): THREE.Object3D | undefined {
+    return this.parts.get(name.toLowerCase());
+  }
+
   private buildView(source: THREE.Group, livery: Livery): THREE.Group {
     const group = source.clone(true);
     const tint = new THREE.Color(livery.tint);
@@ -160,25 +172,7 @@ export class Aircraft {
           // Shared fabric (or palette-merged stand-in) gets the livery albedo.
           // Cockpit leather, wood, steel and prop materials keep theirs.
           if (isPaintableMaterial(copy)) {
-            // Drop any baked palette atlas so red_player / enemy paints show.
-            copy.map = null;
-            const paint = livery.paint ? paints.get(livery.paint) : undefined;
-            if (paint) {
-              copy.map = paint;
-              copy.color.set(0xffffff);
-            } else {
-              if (livery.replace) copy.color.set(livery.tint);
-              else copy.color.lerp(tint, livery.strength);
-              if (livery.paint) {
-                void loadPaint(livery.paint).then((loaded) => {
-                  if (!loaded || this.disposed) return;
-                  copy.map = loaded;
-                  copy.color.set(0xffffff);
-                  copy.needsUpdate = true;
-                });
-              }
-            }
-            copy.needsUpdate = true;
+            this.applyLivery(copy, livery, tint);
           }
           return copy;
         });
@@ -193,6 +187,32 @@ export class Aircraft {
       if (name === 'pilot' || name === 'pilot_head' || name === 'scarf') this.cockpitPilot.push(obj);
     });
     return group;
+  }
+
+  private applyLivery(
+    material: THREE.MeshStandardMaterial,
+    livery: Livery,
+    tint: THREE.Color,
+  ): void {
+    // Drop any baked palette atlas so red_player / enemy paints show.
+    material.map = null;
+    const paint = livery.paint ? paints.get(livery.paint) : undefined;
+    if (paint) {
+      material.map = paint;
+      material.color.set(0xffffff);
+    } else {
+      if (livery.replace) material.color.set(livery.tint);
+      else material.color.lerp(tint, livery.strength);
+      if (livery.paint) {
+        void loadPaint(livery.paint).then((loaded) => {
+          if (!loaded || this.disposed) return;
+          material.map = loaded;
+          material.color.set(0xffffff);
+          material.needsUpdate = true;
+        });
+      }
+    }
+    material.needsUpdate = true;
   }
 
   setCockpitView(active: boolean): void {
