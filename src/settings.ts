@@ -1,5 +1,7 @@
 /** Shell options mirrored from Bevy `Options` + control invert/sensitivity. */
 
+import type { QualityMode } from './quality';
+
 export interface Assists {
   stabilize: boolean;
   flare: boolean;
@@ -14,6 +16,10 @@ export interface GameSettings {
   /** Master volume 0…1. */
   volume: number;
   vibration: boolean;
+  /** Render / LOD preset. Auto steps with FPS. */
+  quality: QualityMode;
+  /** Cut NAIP/DEM tile bandwidth (finer LODs skipped, smaller requests). */
+  dataSaver: boolean;
   assists: Assists;
 }
 
@@ -24,6 +30,8 @@ export const DEFAULT_SETTINGS: GameSettings = {
   sensitivity: 1,
   volume: 0.8,
   vibration: true,
+  quality: 'auto',
+  dataSaver: false,
   assists: {
     stabilize: true,
     flare: true,
@@ -31,6 +39,11 @@ export const DEFAULT_SETTINGS: GameSettings = {
     autoUnjam: true,
   },
 };
+
+function parseQuality(raw: unknown): QualityMode {
+  if (raw === 'low' || raw === 'medium' || raw === 'high' || raw === 'auto') return raw;
+  return DEFAULT_SETTINGS.quality;
+}
 
 export function loadSettings(): GameSettings {
   try {
@@ -42,6 +55,8 @@ export function loadSettings(): GameSettings {
       sensitivity: clamp(Number(parsed.sensitivity) || 1, 0.5, 1.5),
       volume: clamp(Number(parsed.volume) || 0.8, 0, 1),
       vibration: parsed.vibration !== false,
+      quality: parseQuality(parsed.quality),
+      dataSaver: !!parsed.dataSaver,
       assists: {
         stabilize: parsed.assists?.stabilize !== false,
         flare: parsed.assists?.flare !== false,
@@ -68,6 +83,8 @@ export function cloneSettings(s: GameSettings): GameSettings {
     sensitivity: s.sensitivity,
     volume: s.volume,
     vibration: s.vibration,
+    quality: s.quality,
+    dataSaver: s.dataSaver,
     assists: { ...s.assists },
   };
 }

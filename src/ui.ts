@@ -8,6 +8,7 @@ import {
   saveSettings,
   type GameSettings,
 } from './settings';
+import type { QualityMode } from './quality';
 import type { BattlefieldSpec } from './battlefield-spec';
 
 export type Mode = 'sortie' | 'takeoff' | 'landing' | 'shared';
@@ -81,6 +82,13 @@ export interface BriefingData {
   spec: BattlefieldSpec;
   difficulty: Difficulty;
   pilotsLabel: string;
+}
+
+function qualityLabelText(quality: QualityMode): string {
+  if (quality === 'auto') return 'Auto';
+  if (quality === 'high') return 'High';
+  if (quality === 'low') return 'Low';
+  return 'Medium';
 }
 
 function formatTime(seconds: number): string {
@@ -383,6 +391,7 @@ export class UI {
           <label class="toggle"><input type="checkbox" data-set="assist-flare" /> Flare assist</label>
           <label class="toggle"><input type="checkbox" data-set="assist-aim" /> Aim assist</label>
           <label class="toggle"><input type="checkbox" data-set="assist-unjam" /> Auto-unjam</label>
+          <label class="toggle"><input type="checkbox" data-set="dataSaver" /> Data saver</label>
         </div>
         <div class="field-row" style="margin-top:14px">
           <div class="field">
@@ -393,7 +402,17 @@ export class UI {
             <label>Volume <span data-set-label="volume">80%</span></label>
             <input type="range" min="0" max="1" step="0.05" data-set="volume" />
           </div>
+          <div class="field">
+            <label>Quality <span data-set-label="quality">Auto</span></label>
+            <select data-set="quality">
+              <option value="auto">Auto (FPS)</option>
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+            </select>
+          </div>
         </div>
+        <p class="note" style="margin-top:10px">Data saver shrinks NAIP/DEM tiles and skips finest LOD. Auto steps pixel ratio / shadows with FPS.</p>
         <div class="btn-row">
           <button class="btn" type="button" data-set-action="done">Done</button>
           <button class="btn ghost" type="button" data-set-action="reset">Reset</button>
@@ -563,29 +582,42 @@ export class UI {
     const flare = q('[data-set="assist-flare"]');
     const aim = q('[data-set="assist-aim"]');
     const unjam = q('[data-set="assist-unjam"]');
+    const saver = q('[data-set="dataSaver"]');
     const sens = q('[data-set="sensitivity"]');
     const vol = q('[data-set="volume"]');
+    const quality = this.settingsScreen.querySelector<HTMLSelectElement>('[data-set="quality"]');
     if (invert) invert.checked = s.invertY;
     if (vib) vib.checked = s.vibration;
     if (stab) stab.checked = s.assists.stabilize;
     if (flare) flare.checked = s.assists.flare;
     if (aim) aim.checked = s.assists.aim;
     if (unjam) unjam.checked = s.assists.autoUnjam;
+    if (saver) saver.checked = s.dataSaver;
     if (sens) sens.value = String(s.sensitivity);
     if (vol) vol.value = String(s.volume);
+    if (quality) quality.value = s.quality;
     const sensLabel = this.settingsScreen.querySelector('[data-set-label="sensitivity"]');
     const volLabel = this.settingsScreen.querySelector('[data-set-label="volume"]');
+    const qualityLabel = this.settingsScreen.querySelector('[data-set-label="quality"]');
     if (sensLabel) sensLabel.textContent = s.sensitivity.toFixed(2);
     if (volLabel) volLabel.textContent = `${Math.round(s.volume * 100)}%`;
+    if (qualityLabel) qualityLabel.textContent = qualityLabelText(s.quality);
   }
 
   private readSettingsForm(): void {
     const q = (sel: string) => this.settingsScreen.querySelector<HTMLInputElement>(sel);
+    const qualityEl = this.settingsScreen.querySelector<HTMLSelectElement>('[data-set="quality"]');
+    const qualityRaw = qualityEl?.value ?? 'auto';
+    const quality = qualityRaw === 'low' || qualityRaw === 'medium' || qualityRaw === 'high' || qualityRaw === 'auto'
+      ? qualityRaw
+      : 'auto';
     this.settings = {
       invertY: !!q('[data-set="invertY"]')?.checked,
       vibration: !!q('[data-set="vibration"]')?.checked,
       sensitivity: Number(q('[data-set="sensitivity"]')?.value ?? 1),
       volume: Number(q('[data-set="volume"]')?.value ?? 0.8),
+      quality,
+      dataSaver: !!q('[data-set="dataSaver"]')?.checked,
       assists: {
         stabilize: !!q('[data-set="assist-stabilize"]')?.checked,
         flare: !!q('[data-set="assist-flare"]')?.checked,
@@ -595,8 +627,10 @@ export class UI {
     };
     const sensLabel = this.settingsScreen.querySelector('[data-set-label="sensitivity"]');
     const volLabel = this.settingsScreen.querySelector('[data-set-label="volume"]');
+    const qualityLabel = this.settingsScreen.querySelector('[data-set-label="quality"]');
     if (sensLabel) sensLabel.textContent = this.settings.sensitivity.toFixed(2);
     if (volLabel) volLabel.textContent = `${Math.round(this.settings.volume * 100)}%`;
+    if (qualityLabel) qualityLabel.textContent = qualityLabelText(this.settings.quality);
     this.emitSettings();
   }
 

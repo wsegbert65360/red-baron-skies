@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { GeoOrigin } from './geo';
 import { ElevationField } from './elevation';
 import { ImageryLayer } from './imagery';
+import type { GraphicsBudget } from './quality';
 
 export interface Runway {
   cx: number;
@@ -235,6 +236,8 @@ export class TerrainRenderer {
   private sun: THREE.Group;
   private readonly sunDir = sunDirection();
   private lastFocus = new THREE.Vector2(1e9, 1e9);
+  private detailTerrain = true;
+  private maxImageryLevel = 2;
 
   constructor(battlefield: Battlefield) {
     this.battlefield = battlefield;
@@ -288,7 +291,37 @@ export class TerrainRenderer {
     for (const layer of layers) layer.setCentre(strip.cx, strip.cz);
     await layers[0].load();
     if (this.disposed) return;
-    for (let i = 1; i < layers.length; i++) void layers[i].load();
+    for (let i = 1; i < layers.length; i++) {
+      if (layers[i].level > this.maxImageryLevel) continue;
+      void layers[i].load();
+    }
+  }
+
+  /**
+   * Apply render/bandwidth budget without rebuilding the sky or liveries.
+   * Smaller NAIP/DEM requests when data-saver or low quality; detail stream
+   * may hide but overview/mid stay so the strip never goes blank.
+   */
+  applyQuality(budget: GraphicsBudget): void {
+    this.detailTerrain = budget.detailTerrain;
+    this.maxImageryLevel = budget.maxImageryLevel;
+    this.battlefield.elevation.setFetchBudget({
+      maxLevel: budget.maxElevLevel,
+      maxConcurrent: budget.elevConcurrent,
+    });
+    for (const layer of this.battlefield.imagery) {
+      const enabled = layer.level <= budget.maxImageryLevel;
+      layer.setBudget({
+        scale: budget.imageryScale,
+        enabled,
+        anisotropy: budget.anisotropy,
+      });
+      if (enabled && !layer.loading) void layer.load();
+    }
+    if (this.streamDetail) this.streamDetail.visible = budget.detailTerrain;
+    if (this.detail && !this.battlefield.windsor) {
+      this.detail.visible = budget.detailTerrain;
+    }
   }
 
   private buildMesh(
@@ -539,37 +572,39 @@ export class TerrainRenderer {
       void mid.load();
     }
     const detailMove = Math.hypot(focus.x - detail.rect.cx, focus.z - detail.rect.cz);
-    if (detailMove > 180) {
+    if (this.detailTerrain && detail.level <= this.maxImageryLevel && detailMove > 180) {
       detail.setCentre(focus.x, focus.z);
       this.rebuild(this.detail, 1024, 128, detail.rect.cx, detail.rect.cz, 2);
       void detail.load();
     }
     this.syncLayer(this.overview, overview);
     this.syncLayer(this.midfield, mid);
-    this.syncLayer(this.detail, detail);
+    if (this.detailTerrain) this.syncLayer(this.detail, detail);
   }
 
   private updateWindsorStream(fx: number, fz: number): void {
     const mid = this.battlefield.imagery[0];
     const detail = this.battlefield.imagery[1];
-    if (!mid || !detail || !this.streamMid || !this.streamDetail) return;
+    if (!mid || !this.streamMid) return;
 
     const moved = Math.hypot(fx - this.lastFocus.x, fz - this.lastFocus.y);
     const midMove = Math.hypot(fx - mid.rect.cx, fz - mid.rect.cz);
-    if (midMove > 360 || moved > 360) {
+    if (mid.level <= this.maxImageryLevel && (midMove > 360 || moved > 360)) {
       mid.setCentre(fx, fz);
       this.rebuild(this.streamMid, 2048, 128, mid.rect.cx, mid.rect.cz, 3);
       void mid.load();
     }
-    const detailMove = Math.hypot(fx - detail.rect.cx, fz - detail.rect.cz);
-    if (detailMove > 110 || moved > 110) {
-      detail.setCentre(fx, fz);
-      this.rebuild(this.streamDetail, 640, 96, detail.rect.cx, detail.rect.cz, 4);
-      void detail.load();
+    if (this.detailTerrain && detail && this.streamDetail && detail.level <= this.maxImageryLevel) {
+      const detailMove = Math.hypot(fx - detail.rect.cx, fz - detail.rect.cz);
+      if (detailMove > 110 || moved > 110) {
+        detail.setCentre(fx, fz);
+        this.rebuild(this.streamDetail, 640, 96, detail.rect.cx, detail.rect.cz, 4);
+        void detail.load();
+      }
+      this.syncLayer(this.streamDetail, detail);
     }
     this.lastFocus.set(fx, fz);
     this.syncLayer(this.streamMid, mid);
-    this.syncLayer(this.streamDetail, detail);
   }
 
   private syncLayer(mesh: THREE.Mesh, layer: ImageryLayer): void {

@@ -27,6 +27,12 @@ import type { AudioEngine } from './audio';
 import type { HudData, HudPoint, Mode, UI } from './ui';
 import { assistFlare, landingAdvice } from './landing';
 import { cloneSettings, type GameSettings } from './settings';
+import {
+  AdaptiveQuality,
+  isMobilePointer,
+  resolveBudget,
+  type GraphicsBudget,
+} from './quality';
 import type { BattlefieldSpec } from './battlefield-spec';
 import {
   CellSession,
@@ -152,6 +158,8 @@ export class Game {
   private confirmKills = 0;
   private confirmRemaining = 0;
   private confirmDestroyed = false;
+  private adaptive = new AdaptiveQuality();
+  private graphics: GraphicsBudget | null = null;
 
   private heightAt = (x: number, z: number): number => this.battlefield.heightAt(x, z);
   private lastElevation = new THREE.Vector2(1e9, 1e9);
@@ -170,13 +178,17 @@ export class Game {
     this.onRestart = opts.onRestart;
     this.onRenderError = opts.onRenderError;
     this.canvas = opts.canvas;
-    this.applySettings(this.settings);
+    this.applyInputAudio(this.settings);
 
-    const mobile = window.matchMedia('(hover: none), (pointer: coarse)').matches;
+    const boot = resolveBudget(
+      this.settings.quality,
+      this.settings.dataSaver,
+      this.adaptive.currentTier,
+    );
     try {
       this.renderer = new THREE.WebGLRenderer({
         canvas: opts.canvas,
-        antialias: !mobile,
+        antialias: boot.antialias && !isMobilePointer(),
         powerPreference: 'high-performance',
         failIfMajorPerformanceCaveat: false,
       });
@@ -187,8 +199,6 @@ export class Game {
     if (!gl) {
       throw new Error('WebGL renderer created but context is null');
     }
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, mobile ? 1.25 : 2));
-    this.renderer.shadowMap.enabled = !mobile;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     // Bevy golden_hour haze: melt far terrain into the warm horizon.
@@ -206,8 +216,8 @@ export class Game {
     const sun = new THREE.DirectionalLight(SKY.sunColor, 2.2);
     const dir = sunDirection();
     sun.position.copy(dir).multiplyScalar(1400);
-    sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
+    sun.castShadow = boot.shadows;
+    sun.shadow.mapSize.set(boot.shadowMapSize, boot.shadowMapSize);
     sun.shadow.camera.near = 40;
     sun.shadow.camera.far = 3200;
     sun.shadow.camera.left = -320;
@@ -217,6 +227,7 @@ export class Game {
     sun.shadow.bias = -0.00018;
     this.sun = sun;
     this.scene.add(sun, sun.target);
+    this.applyGraphics(boot);
 
     this.scene.add(this.terrain.group);
     this.scene.add(this.combat.group);
@@ -249,13 +260,47 @@ export class Game {
 
   /** Live settings from pause / menu shell. */
   applySettings(settings: GameSettings): void {
+    const prev = this.settings;
     this.settings = cloneSettings(settings);
+    this.applyInputAudio(this.settings);
+    if (prev.quality !== this.settings.quality) {
+      this.adaptive.resetTier(
+        this.settings.quality === 'auto' ? this.adaptive.currentTier : this.settings.quality,
+      );
+    }
+    this.applyGraphics(resolveBudget(
+      this.settings.quality,
+      this.settings.dataSaver,
+      this.adaptive.currentTier,
+    ));
+  }
+
+  private applyInputAudio(settings: GameSettings): void {
     this.input.applySettings({
-      invertY: this.settings.invertY,
-      sensitivity: this.settings.sensitivity,
+      invertY: settings.invertY,
+      sensitivity: settings.sensitivity,
     });
-    this.audio.setMasterVolume(this.settings.volume);
-    this.audio.setVibration(this.settings.vibration);
+    this.audio.setMasterVolume(settings.volume);
+    this.audio.setVibration(settings.vibration);
+  }
+
+  /** Pixel ratio, shadows, LOD/imagery budgets — sky / liveries untouched. */
+  private applyGraphics(budget: GraphicsBudget): void {
+    this.graphics = budget;
+    const cap = isMobilePointer()
+      ? Math.min(budget.pixelRatio, 1.25)
+      : budget.pixelRatio;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap));
+    this.renderer.shadowMap.enabled = budget.shadows;
+    if (this.sun) {
+      this.sun.castShadow = budget.shadows;
+      this.sun.shadow.mapSize.set(budget.shadowMapSize, budget.shadowMapSize);
+      // Force shadow map rebuild when size changes mid-sortie.
+      this.sun.shadow.map?.dispose();
+      this.sun.shadow.map = null;
+    }
+    this.terrain.applyQuality(budget);
+    this.onResize();
   }
 
   private isCombatMode(): boolean {
@@ -622,6 +667,14 @@ export class Game {
     }
 
     try {
+      this.adaptive.sample(dt, this.settings.quality === 'auto');
+      if (this.adaptive.consumeDirty()) {
+        this.applyGraphics(resolveBudget(
+          this.settings.quality,
+          this.settings.dataSaver,
+          this.adaptive.currentTier,
+        ));
+      }
       this.updateCamera(this.paused ? 0 : dt);
       this.camera.updateMatrixWorld();
       this.updateHud();
