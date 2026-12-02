@@ -1,0 +1,5 @@
+{
+  "siteId": null,
+  "name": "Red Baron Skies",
+  "notes": "Filled by Freebuff Desktop sites_create after npm run build. Deploy with sites_deploy (manifestPath=sites-deploy.json) then sites_set_published true. Do not put this UUID in .freebuff/project-id. dist must stay under 10 MiB."
+}

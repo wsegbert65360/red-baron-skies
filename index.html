@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#1b1a16" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="screen-orientation" content="landscape" />
+    <meta name="description" content="Red Baron Skies — a browser dogfight over the ground beneath you." />
+    <title>Red Baron Skies</title>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="scene"></canvas>
+      <div id="ui"></div>
+      <div id="loading">
+        <div class="loading-inner">
+          <div class="roundel"></div>
+          <h1>Red Baron Skies</h1>
+          <p id="loading-text">Warming the rotary engine…</p>
+          <div class="bar"><span id="loading-bar"></span></div>
+        </div>
+      </div>
+    </div>
+    <!-- Boot guard: runs even if the module never executes, so the overlay can
+         never sit on "Warming the rotary engine…" inside an in-app WebView. -->
+    <script>
+      (function () {
+        var ready = false;
+        var failed = false;
+
+        window.__rbsReady = function () { ready = true; };
+
+        function pageUrl() { return location.href; }
+
+        function copyLink(button) {
+          var link = pageUrl();
+          function report(ok) {
+            if (button) button.textContent = ok ? 'Link copied' : 'Copy failed';
+          }
+          function legacy() {
+            try {
+              var field = document.createElement('textarea');
+              field.value = link;
+              field.setAttribute('readonly', '');
+              field.style.position = 'fixed';
+              field.style.opacity = '0';
+              document.body.appendChild(field);
+              field.select();
+              field.setSelectionRange(0, link.length);
+              var ok = document.execCommand('copy');
+              document.body.removeChild(field);
+              report(ok);
+            } catch (e) {
+              report(false);
+            }
+          }
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(link).then(function () { report(true); }, legacy);
+          } else {
+            legacy();
+          }
+        }
+
+        function showFatal(title, detail) {
+          if (failed) return;
+          var loading = document.getElementById('loading');
+          if (!loading || loading.classList.contains('hidden') || loading.classList.contains('fatal')) return;
+          failed = true;
+          loading.classList.add('fatal');
+          var bar = loading.querySelector('.bar');
+          if (bar) bar.className += ' hidden';
+          var text = document.getElementById('loading-text');
+          var inner = loading.querySelector('.loading-inner');
+          if (!text || !inner) return;
+
+          text.textContent = '';
+          var head = document.createElement('strong');
+          head.textContent = title;
+          var body = document.createElement('span');
+          body.className = 'fatal-detail';
+          body.textContent = detail;
+          text.appendChild(head);
+          text.appendChild(document.createElement('br'));
+          text.appendChild(body);
+
+          var actions = document.createElement('div');
+          actions.className = 'fatal-actions';
+          var link = document.createElement('code');
+          link.className = 'fatal-url';
+          link.textContent = pageUrl();
+          var row = document.createElement('div');
+          row.className = 'fatal-buttons';
+
+          var copy = document.createElement('button');
+          copy.type = 'button';
+          copy.className = 'btn compact';
+          copy.textContent = 'Copy link';
+          copy.addEventListener('click', function () { copyLink(copy); });
+
+          var safari = document.createElement('button');
+          safari.type = 'button';
+          safari.className = 'btn';
+          safari.textContent = 'Open in Safari';
+          safari.addEventListener('click', function () {
+            copyLink(copy);
+            try {
+              var target = pageUrl()
+                .replace(/^https:\/\//i, 'x-safari-https://')
+                .replace(/^http:\/\//i, 'x-safari-http://');
+              location.href = target;
+            } catch (e) { /* scheme unsupported */ }
+          });
+
+          row.appendChild(copy);
+          row.appendChild(safari);
+          actions.appendChild(link);
+          actions.appendChild(row);
+          inner.appendChild(actions);
+        }
+
+        window.addEventListener('error', function (event) {
+          if (ready) return;
+          showFatal('The sortie could not start', String(event && event.message || 'Script error'));
+        }, true);
+
+        window.addEventListener('unhandledrejection', function (event) {
+          if (ready) return;
+          var reason = event && event.reason;
+          showFatal(
+            'The sortie could not start',
+            String((reason && reason.message) || reason || 'Unknown error')
+          );
+        });
+
+        setTimeout(function () {
+          if (ready) return;
+          showFatal(
+            'Still warming…',
+            'The 3D scene never started. In-app browsers (Google, Instagram, Facebook) often block WebGL and motion — copy the link below and open it in Safari.'
+          );
+        }, 12000);
+      })();
+    </script>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

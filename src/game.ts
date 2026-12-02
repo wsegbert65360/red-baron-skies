@@ -1,0 +1,1355 @@
+import * as THREE from 'three';
+import type { Battlefield, TerrainRenderer } from './terrain';
+import { Aircraft, LIVERIES, loadAircraftModel } from './aircraft';
+import { AIM_ASSIST_RANGE, BULLET_LIFE, CombatSystem, gunIntercept, type CombatTarget, type HitEvent } from './combat';
+import { Pilot } from './pilot';
+import { attitude, forward, measure } from './flight';
+import {
+  ACE_SKILL,
+  DEFEAT_SETTLE,
+  DIFFICULTY,
+  GUNS,
+  REARM_SECONDS,
+  TAKEOFF_SPEED,
+  WAVES,
+  WAVE_AHEAD,
+  WAVE_CLEARANCE,
+  WAVE_DELAY,
+  WAVE_SPACING,
+  WAVE_SPEED,
+  WAVE_UP,
+  approachCallout,
+  pilotForDifficulty,
+  type Difficulty,
+} from './config';
+import type { Input, InputState } from './input';
+import type { AudioEngine } from './audio';
+import type { HudData, HudPoint, Mode, UI } from './ui';
+import { assistFlare, landingAdvice } from './landing';
+import { cloneSettings, type GameSettings } from './settings';
+import type { BattlefieldSpec } from './battlefield-spec';
+import { LocalLoop, NET_TICK_HZ, type RemoteSnapshot } from './net';
+
+export interface GameOptions {
+  canvas: HTMLCanvasElement;
+  battlefield: Battlefield;
+  terrain: TerrainRenderer;
+  ui: UI;
+  audio: AudioEngine;
+  input: Input;
+  difficulty: Difficulty;
+  mode: Mode;
+  settings: GameSettings;
+  spec?: BattlefieldSpec;
+  onExit: () => void;
+  onRestart: () => void;
+  onRenderError: (error: unknown) => void;
+}
+
+const FIXED_DT = 1 / 120;
+const MAX_STEPS = 12;
+const WHEEL_CLEARANCE = 0.18;
+const COCKPIT_EYE = new THREE.Vector3(0, 1.91, 0.99);
+const COCKPIT_LOOK = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -0.30);
+
+interface Enemy {
+  aircraft: Aircraft;
+  pilot: Pilot;
+  dead: boolean;
+  wreck: number;
+  smoke: number;
+  settled: boolean;
+}
+
+/**
+ * The sortie. Owns the renderer and the fixed-step simulation, spawns waves
+ * from the shared tuning table, and runs the same swept-bullet combat the
+ * native game uses.
+ */
+export class Game {
+  private renderer: THREE.WebGLRenderer;
+  private canvas: HTMLCanvasElement;
+  private sizeObserver: ResizeObserver;
+  private onRenderError: (error: unknown) => void;
+  private runwayGuide: THREE.Group;
+  private chaseTarget: THREE.Vector3 | null = null;
+  private scene = new THREE.Scene();
+  private camera: THREE.PerspectiveCamera;
+  private battlefield: Battlefield;
+  private terrain: TerrainRenderer;
+  private ui: UI;
+  private audio: AudioEngine;
+  private input: Input;
+  private difficulty: Difficulty;
+  private mode: Mode;
+  private settings: GameSettings;
+  private spec: BattlefieldSpec | null;
+  private net: LocalLoop | null = null;
+  private netPeers: RemoteSnapshot[] = [];
+  private netAcc = 0;
+  private onExit: () => void;
+  private onRestart: () => void;
+
+  private combat = new CombatSystem();
+  private player: Aircraft | null = null;
+  private enemies: Enemy[] = [];
+  private model: THREE.Group | null = null;
+
+  private running = false;
+  private stopped = false;
+  private raf = 0;
+  private last = 0;
+  private accumulator = 0;
+  private time = 0;
+  private kills = 0;
+  private hits = 0;
+  private shots = 0;
+  private waveIndex = 0;
+  private waveTimer = 0;
+  private phase: 'fight' | 'rtb' | 'practice' | 'over' = 'fight';
+  private paused = false;
+  private cameraMode: 'chase' | 'cockpit' = 'chase';
+  /** Right-stick orbit around the plane (chase view). */
+  private orbitYaw = 0;
+  private orbitPitch = 0;
+  private shake = 0;
+  private beatRemaining = 0;
+  private beatStrength = 0;
+  private lastInput: InputState = {
+    pitch: 0, roll: 0, yaw: 0, throttle: 0.75, fire: false, unjam: false, lookX: 0, lookY: 0,
+  };
+  private stalled = false;
+  private wheelsDown = false;
+  private playerSmoke = 0;
+  private guidanceCooldown = 0;
+  private playerGunReport = 0;
+  private enemyGunReport = 0;
+  private playerWreck = 0;
+  private pendingDefeat: { headline: string; reason: string } | null = null;
+  private lastLandingAdvice: string | null = null;
+
+  private heightAt = (x: number, z: number): number => this.battlefield.heightAt(x, z);
+  private lastElevation = new THREE.Vector2(1e9, 1e9);
+
+  constructor(opts: GameOptions) {
+    this.battlefield = opts.battlefield;
+    this.terrain = opts.terrain;
+    this.ui = opts.ui;
+    this.audio = opts.audio;
+    this.input = opts.input;
+    this.difficulty = opts.difficulty;
+    this.mode = opts.mode;
+    this.settings = cloneSettings(opts.settings);
+    this.spec = opts.spec ?? null;
+    this.onExit = opts.onExit;
+    this.onRestart = opts.onRestart;
+    this.onRenderError = opts.onRenderError;
+    this.canvas = opts.canvas;
+    this.applySettings(this.settings);
+
+    const mobile = window.matchMedia('(hover: none), (pointer: coarse)').matches;
+    try {
+      this.renderer = new THREE.WebGLRenderer({
+        canvas: opts.canvas,
+        antialias: !mobile,
+        powerPreference: 'high-performance',
+        failIfMajorPerformanceCaveat: false,
+      });
+    } catch (err) {
+      throw new Error(`WebGL renderer failed: ${String(err)}`);
+    }
+    const gl = this.renderer.getContext();
+    if (!gl) {
+      throw new Error('WebGL renderer created but context is null');
+    }
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, mobile ? 1.25 : 2));
+    this.renderer.shadowMap.enabled = !mobile;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    this.scene.background = new THREE.Color(0xa9c6da);
+    this.scene.fog = new THREE.Fog(0xaec7d6, 2400, 13500);
+
+    this.camera = new THREE.PerspectiveCamera(62, 1, 0.5, 42000);
+    this.onResize();
+    this.sizeObserver = new ResizeObserver(this.onResize);
+    this.sizeObserver.observe(this.canvas);
+    this.camera.position.set(0, 400, 0);
+
+    const hemi = new THREE.HemisphereLight(0xcfe2f2, 0x4b5236, 1.3);
+    this.scene.add(hemi);
+    const sun = new THREE.DirectionalLight(0xfff3d9, 2.1);
+    sun.position.set(-620, 980, 380);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(1024, 1024);
+    sun.shadow.camera.near = 40;
+    sun.shadow.camera.far = 2600;
+    sun.shadow.camera.left = -220;
+    sun.shadow.camera.right = 220;
+    sun.shadow.camera.top = 220;
+    sun.shadow.camera.bottom = -220;
+    this.scene.add(sun, sun.target);
+
+    this.scene.add(this.terrain.group);
+    this.scene.add(this.combat.group);
+
+    this.runwayGuide = buildRunwayGuide(this.battlefield);
+    this.scene.add(this.runwayGuide);
+    this.canvas.addEventListener('webglcontextlost', this.onContextLost);
+    window.addEventListener('keydown', this.onKey);
+    document.addEventListener('visibilitychange', this.onVisibility);
+  }
+
+  private onResize = (): void => {
+    const width = Math.max(1, this.canvas.clientWidth);
+    const height = Math.max(1, this.canvas.clientHeight);
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(width, height, false);
+  };
+
+  private onContextLost = (event: Event): void => {
+    event.preventDefault();
+    this.stop();
+    this.onRenderError(new Error('WebGL context lost'));
+  };
+
+  get debriefVisible(): boolean { return this.phase === 'over'; }
+
+  get isPaused(): boolean { return this.paused; }
+
+  /** Live settings from pause / menu shell. */
+  applySettings(settings: GameSettings): void {
+    this.settings = cloneSettings(settings);
+    this.input.applySettings({
+      invertY: this.settings.invertY,
+      sensitivity: this.settings.sensitivity,
+    });
+    this.audio.setMasterVolume(this.settings.volume);
+    this.audio.setVibration(this.settings.vibration);
+  }
+
+  private isCombatMode(): boolean {
+    return this.mode === 'sortie' || this.mode === 'shared';
+  }
+
+  toggleView(): void {
+    this.cameraMode = this.cameraMode === 'chase' ? 'cockpit' : 'chase';
+    this.chaseTarget = null;
+    this.orbitYaw = 0;
+    this.orbitPitch = 0;
+    this.player?.setCockpitView(this.cameraMode === 'cockpit');
+    this.ui.toast(this.cameraMode === 'cockpit' ? 'Cockpit view' : 'Chase view');
+  }
+
+  togglePause(): void {
+    if (this.phase === 'over' || !this.running) return;
+    this.paused = !this.paused;
+    this.accumulator = 0;
+    this.ui.setPaused(this.paused);
+    if (this.paused) {
+      this.input.resetHeldControls();
+      this.audio.stopEngine();
+    } else {
+      this.input.beginFlight();
+      this.audio.resume();
+      this.audio.startEngine();
+    }
+  }
+
+  restart(): void {
+    if (!this.running || !this.paused) return;
+    this.stop();
+    this.onRestart();
+  }
+
+  private onVisibility = (): void => {
+    if (document.hidden && !this.paused) this.togglePause();
+  };
+
+  private onKey = (event: KeyboardEvent): void => {
+    if (event.repeat) return;
+    if (event.code === 'KeyC') this.toggleView();
+    if (event.code === 'KeyT') {
+      this.input.calibrateTilt();
+      this.ui.toast('Tilt calibrated');
+    }
+    if (event.code === 'KeyP') this.togglePause();
+    if (event.code === 'KeyR') this.restart();
+    if (event.code === 'Escape') this.leave();
+  };
+
+  async start(): Promise<void> {
+    this.model = await loadAircraftModel();
+    if (this.stopped) return;
+    this.input.beginFlight();
+    this.spawnPlayer();
+    this.input.calibrateTilt();
+    this.ui.setPaused(false);
+    this.updateCamera(0);
+    this.camera.updateMatrixWorld();
+    this.renderer.render(this.scene, this.camera);
+    this.ui.showHud();
+    this.running = true;
+    this.last = performance.now();
+    this.raf = requestAnimationFrame(this.frame);
+    this.audio.startEngine();
+    this.beginNet();
+
+    if (this.isCombatMode()) {
+      this.phase = 'fight';
+      this.spawnWave(0);
+      if (this.mode === 'shared') {
+        this.ui.toast('Shared cell', this.spec?.cellId ?? 'AI fill until peers join');
+      } else {
+        this.ui.toast('Wave 1 inbound', approachCallout(WAVES[0].approach));
+      }
+      this.pulseCamera(0.55, 0.7);
+    } else if (this.mode === 'takeoff') {
+      this.phase = 'practice';
+      this.ui.toast('Takeoff practice', 'Open throttle · climb clean');
+    } else {
+      this.phase = 'practice';
+      this.ui.toast('Landing practice', 'LAND AT BASE · stop on the strip');
+    }
+  }
+
+  private beginNet(): void {
+    if (this.mode !== 'shared' || !this.spec) return;
+    this.net = new LocalLoop({
+      cellId: this.spec.cellId,
+      name: 'Pilot',
+      onPeers: (peers) => {
+        this.netPeers = peers;
+      },
+      onStatus: (status, detail) => {
+        if (status === 'joined') this.ui.toast('Peer joined', detail);
+        else if (detail) this.ui.toast('Shared cell', detail);
+      },
+    });
+    this.net.start();
+  }
+
+  private spawnPlayer(): void {
+    if (!this.model) return;
+    const strip = this.battlefield.runway;
+    const heading = strip.heading;
+    const dir = new THREE.Vector3(Math.sin(heading), 0, -Math.cos(heading));
+    const orientation = this.battlefield.startOrientation();
+
+    if (this.mode === 'landing') {
+      const approach = this.battlefield.startPosition().clone();
+      approach.addScaledVector(dir, -275);
+      const ground = this.heightAt(approach.x, approach.z);
+      approach.y = Math.max(ground + 20, strip.elevation + 28);
+      const noseDown = orientation.clone().multiply(
+        new THREE.Quaternion().setFromEuler(new THREE.Euler(-4 * Math.PI / 180, 0, 0)),
+      );
+      this.player = new Aircraft(this.model, {
+        faction: 'player',
+        livery: LIVERIES.player,
+        pos: approach,
+        velocity: dir.clone().multiplyScalar(31).add(new THREE.Vector3(0, -2.5, 0)),
+        orientation: noseDown,
+      });
+      this.wheelsDown = false;
+      this.input.setThrottle(0.35);
+      this.lastInput.throttle = 0.35;
+    } else if (this.mode === 'takeoff') {
+      const start = this.battlefield.startPosition();
+      start.y = this.heightAt(start.x, start.z) + WHEEL_CLEARANCE;
+      this.player = new Aircraft(this.model, {
+        faction: 'player',
+        livery: LIVERIES.player,
+        pos: start,
+        velocity: new THREE.Vector3(0, 0, 0),
+        orientation,
+      });
+      this.wheelsDown = true;
+      this.input.setThrottle(0.2);
+      this.lastInput.throttle = 0.2;
+    } else {
+      const start = this.battlefield.startPosition();
+      start.y += 320;
+      this.input.setThrottle(0.75);
+      this.player = new Aircraft(this.model, {
+        faction: 'player',
+        livery: LIVERIES.player,
+        pos: start,
+        velocity: dir.clone().multiplyScalar(46),
+        orientation,
+      });
+      this.wheelsDown = false;
+    }
+
+    this.scene.add(this.player.view);
+  }
+
+  stop(): void {
+    if (this.stopped) return;
+    this.stopped = true;
+    this.running = false;
+    if (this.raf) cancelAnimationFrame(this.raf);
+    this.raf = 0;
+    this.sizeObserver.disconnect();
+    this.canvas.removeEventListener('webglcontextlost', this.onContextLost);
+    window.removeEventListener('keydown', this.onKey);
+    document.removeEventListener('visibilitychange', this.onVisibility);
+    this.ui.setPaused(false);
+    this.net?.stop();
+    this.net = null;
+    this.netPeers = [];
+    this.audio.stopEngine();
+    this.combat.clear();
+    for (const enemy of this.enemies) enemy.aircraft.dispose();
+    this.enemies = [];
+    this.player?.dispose();
+    this.player = null;
+    this.scene.remove(this.terrain.group);
+    this.scene.remove(this.combat.group);
+    this.runwayGuide.traverse((object) => {
+      if (object instanceof THREE.Mesh || object instanceof THREE.Line) {
+        object.geometry.dispose();
+        const material = object.material as THREE.Material;
+        material.dispose();
+      }
+    });
+    this.renderer.dispose();
+  }
+
+  leave(): void {
+    if (!this.running) return;
+    this.stop();
+    this.onExit();
+  }
+
+  private frame = (now: number): void => {
+    if (!this.running) return;
+    this.raf = requestAnimationFrame(this.frame);
+    const dt = Math.min(0.25, (now - this.last) / 1000);
+    this.last = now;
+
+    if (!this.paused && this.phase !== 'over') {
+      this.accumulator += dt;
+      let steps = 0;
+      while (this.accumulator >= FIXED_DT && steps < MAX_STEPS) {
+        this.simulate(FIXED_DT);
+        this.accumulator -= FIXED_DT;
+        steps += 1;
+        if (this.debriefVisible) break;
+      }
+      if (steps === MAX_STEPS) this.accumulator = 0;
+    }
+
+    try {
+      this.updateCamera(this.paused ? 0 : dt);
+      this.camera.updateMatrixWorld();
+      this.updateHud();
+      this.renderer.render(this.scene, this.camera);
+    } catch (error) {
+      this.stop();
+      this.onRenderError(error);
+    }
+  };
+
+  // ------------------------------------------------------------------ sim
+
+  private simulate(dt: number): void {
+    const player = this.player;
+    if (!player) return;
+    this.time += dt;
+
+    const input = this.input.sample(dt);
+    this.lastInput = input;
+
+    const instruments = measure(player.state, player.params);
+    this.audio.setGamepad(this.input.gamepad);
+    this.audio.tickStall(
+      dt,
+      instruments.stallWarning,
+      instruments.stalled,
+      !this.wheelsDown && !player.health.dead,
+    );
+    this.audio.updateRumble(dt);
+    this.stalled = instruments.stalled;
+
+    if (this.pendingDefeat) {
+      this.fallPlayerWreck(dt);
+      return;
+    }
+
+    const onStrip = this.battlefield.isOnRunway(player.state.pos.x, player.state.pos.z, 8);
+    const agl = player.state.pos.y - this.heightAt(player.state.pos.x, player.state.pos.z);
+    const control = {
+      pitch: input.pitch,
+      roll: THREE.MathUtils.clamp(input.roll + player.health.rollBias() * 0.55, -1, 1),
+      yaw: input.yaw,
+      throttle: input.throttle,
+    };
+    if (this.settings.assists.stabilize && !this.wheelsDown) {
+      control.roll *= 0.92;
+      control.yaw *= 0.92;
+    }
+    if (
+      this.settings.assists.flare
+      && !this.wheelsDown
+      && (this.phase === 'rtb' || this.mode === 'landing')
+    ) {
+      assistFlare(player.state, control, input.pitch, onStrip, agl);
+    }
+
+    if (this.wheelsDown) {
+      this.stepGroundRoll(player, control, dt);
+    } else {
+      player.step(control, dt);
+    }
+
+    if (!player.health.dead && this.isCombatMode()) {
+      const startRound = player.guns.rounds;
+      const rounds = player.guns.update(dt, input.fire, {
+        requestUnjam: input.unjam,
+        autoUnjam: this.settings.assists.autoUnjam,
+      });
+      if (rounds > 0) {
+        const { enemy } = this.enemyStatus(player.state.pos);
+        this.combat.fireFrom(player.state, 'player', rounds, enemy?.aircraft.state, {
+          startRound,
+          aimAssist: this.settings.assists.aim,
+        });
+        this.shots += rounds;
+        this.playerGunReport -= dt;
+        if (this.playerGunReport <= 0) {
+          this.playerGunReport = GUNS.reportInterval;
+          this.audio.play('guns', 0.5, 0.95 + Math.random() * 0.1);
+        }
+      } else if (!input.fire) {
+        this.playerGunReport = 0;
+      }
+    } else {
+      player.guns.update(dt, false, {
+        requestUnjam: input.unjam,
+        autoUnjam: this.settings.assists.autoUnjam,
+      });
+    }
+
+    this.tickNet(dt, player, input.fire);
+
+    // Strip rearm while stopped at idle on the grass.
+    const rearmed = player.guns.tickRearm(
+      dt,
+      this.wheelsDown
+        && onStrip
+        && player.state.vel.length() < 2
+        && input.throttle <= 0.12
+        && !input.fire
+        && !player.health.dead,
+    );
+    if (rearmed) this.ui.toast('REARMED', `${player.guns.ammo} rounds`);
+
+    const damageScale = DIFFICULTY[this.difficulty]?.damageScale ?? 1;
+    this.enemyGunReport = Math.max(0, this.enemyGunReport - dt);
+    for (const enemy of this.enemies) {
+      if (enemy.dead) {
+        this.fallWreck(enemy, dt);
+        continue;
+      }
+      const eh = enemy.aircraft.health;
+      const healthFrac = Math.min(
+        eh.engineFraction(),
+        eh.structuralIntegrity(),
+      );
+      const outcome = enemy.pilot.update(
+        dt,
+        enemy.aircraft.state,
+        player.state,
+        this.heightAt,
+        healthFrac,
+        eh.engineFailed(),
+      );
+      enemy.aircraft.step(outcome.control, dt);
+      const startRound = enemy.aircraft.guns.rounds;
+      const rounds = enemy.aircraft.guns.update(dt, outcome.firing, { enemy: true });
+      if (rounds > 0) {
+        this.combat.fireFrom(enemy.aircraft.state, 'enemy', rounds, undefined, {
+          damageScale,
+          startRound,
+        });
+        if (this.enemyGunReport <= 0 && this.player) {
+          this.enemyGunReport = GUNS.reportInterval;
+          this.audio.playAt(
+            'guns',
+            enemy.aircraft.state.pos,
+            this.player.state.pos,
+            0.55,
+            0.95 + Math.random() * 0.1,
+          );
+        }
+      }
+      if (eh.burning !== null) {
+        enemy.smoke -= dt;
+        if (enemy.smoke <= 0) {
+          enemy.smoke = 0.06;
+          this.combat.smoke(enemy.aircraft.state.pos, enemy.aircraft.state.vel);
+        }
+      }
+      const einstr = measure(enemy.aircraft.state, enemy.aircraft.params);
+      const breakup = eh.tickBreakup(dt, enemy.aircraft.state.vel.length(), einstr.gLoad, false);
+      if (breakup) {
+        this.killEnemy(enemy, breakup === 'fuel' ? 'fuel' : 'structure');
+      }
+    }
+
+    if (player.health.burning !== null) {
+      this.playerSmoke -= dt;
+      if (this.playerSmoke <= 0) {
+        this.playerSmoke = 0.05;
+        this.combat.smoke(player.state.pos, player.state.vel);
+      }
+    }
+
+    const pinstr = measure(player.state, player.params);
+    const playerBreak = player.health.tickBreakup(
+      dt,
+      player.state.vel.length(),
+      pinstr.gLoad,
+      this.wheelsDown,
+    );
+    if (playerBreak) {
+      this.beginDefeat(
+        'YOU WERE SHOT DOWN',
+        playerBreak === 'fuel'
+          ? 'Fuel tank ruptured — the airframe came apart.'
+          : 'The airframe broke up under G and speed.',
+      );
+      return;
+    }
+
+    const targets: CombatTarget[] = [
+      {
+        pos: player.state.pos,
+        orientation: player.state.orientation,
+        health: player.health,
+        faction: 'player',
+      },
+    ];
+    for (const enemy of this.enemies) {
+      if (enemy.dead) continue;
+      targets.push({
+        pos: enemy.aircraft.state.pos,
+        orientation: enemy.aircraft.state.orientation,
+        health: enemy.aircraft.health,
+        faction: 'enemy',
+      });
+    }
+    this.combat.step(dt, targets, this.heightAt, this.onHit);
+
+    this.checkGround(dt);
+    if (this.isCombatMode()) this.updateWaves(dt);
+    this.checkPracticeSuccess();
+    if (this.phase === 'rtb') {
+      this.guidanceCooldown -= dt;
+      if (this.guidanceCooldown <= 0) {
+        this.guidanceCooldown = 8;
+        this.ui.toast('LAND AT BASE', 'Follow the cyan marker · stop on the strip');
+      }
+    }
+
+    this.audio.setEngine(
+      this.lastInput.throttle,
+      player.state.vel.length(),
+      player.health.engineFraction(),
+    );
+  }
+
+  /** Minimal strip roll so takeoff / landing practice can finish without full gear physics. */
+  private stepGroundRoll(
+    player: Aircraft,
+    control: { pitch: number; roll: number; yaw: number; throttle: number },
+    dt: number,
+  ): void {
+    const state = player.state;
+    const ground = this.heightAt(state.pos.x, state.pos.z);
+    const att = attitude(state);
+    const fwd = new THREE.Vector3(Math.sin(att.heading), 0, -Math.cos(att.heading));
+    const thrust = player.params.maxThrust * control.throttle / player.params.mass;
+    const speed = state.vel.length();
+    const drag = 0.015 + speed * 0.004;
+    const accel = thrust - drag * speed - (control.throttle < 0.05 ? 8 : 0);
+    const nextSpeed = Math.max(0, speed + accel * dt);
+    state.vel.copy(fwd).multiplyScalar(nextSpeed);
+    state.pos.addScaledVector(state.vel, dt);
+    state.pos.y = ground + WHEEL_CLEARANCE;
+    state.angVel.set(0, 0, 0);
+
+    const yawRate = control.yaw * 0.55 + control.roll * 0.25;
+    const dq = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -yawRate * dt);
+    state.orientation.premultiply(dq).normalize();
+    // Keep gear planted: slight nose-up for takeoff run feel.
+    const planted = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.02, att.heading + yawRate * dt, 0));
+    state.orientation.slerp(planted, 0.35);
+
+    player.sync(dt);
+
+    const liftOff = nextSpeed >= TAKEOFF_SPEED && control.pitch > 0.25;
+    if (liftOff) {
+      this.wheelsDown = false;
+      state.vel.y = 4 + (nextSpeed - TAKEOFF_SPEED) * 0.15;
+      this.audio.play('touchdown', 0.35, 1.2);
+      this.ui.toast('Airborne', 'Climb away from the strip');
+      this.pulseCamera(0.35, 0.45);
+    }
+  }
+
+  private onHit = (hit: HitEvent): void => {
+    if (!this.player) return;
+    const playerWasHit = hit.target.faction === 'player';
+
+    const ear = this.camera.position;
+    if (playerWasHit) {
+      this.audio.play('airframe_damage', 0.9);
+      this.audio.pulseRumble(
+        hit.outcome.broke || hit.outcome.ignited ? 6 : 5,
+        hit.outcome.broke || hit.outcome.ignited ? 0.76 : 0.44,
+        hit.outcome.broke || hit.outcome.ignited ? 0.55 : 0.25,
+        hit.outcome.broke || hit.outcome.ignited ? 0.31 : 0.13,
+      );
+      this.ui.flashDamage();
+      this.shake = Math.max(this.shake, 0.55);
+      this.combat.burst(hit.point, hit.outcome.broke !== null);
+      if (hit.outcome.broke) {
+        this.ui.toast(`${hit.outcome.broke.toUpperCase()} HIT`, 'Break and evade');
+        this.pulseCamera(0.45, 0.4);
+      } else if (hit.outcome.ignited) {
+        this.ui.toast('FIRE', 'Fuel tank burning');
+        this.pulseCamera(0.5, 0.5);
+      } else {
+        this.ui.toast('Taking fire', 'Break and evade');
+      }
+      if (hit.outcome.killed) {
+        this.beginDefeat('YOU WERE SHOT DOWN', 'You were shot down.');
+      }
+      return;
+    }
+
+    this.hits += 1;
+    this.ui.flashHit();
+    this.audio.playAt('hit_confirm', hit.point, ear, 0.7);
+    this.audio.pulseRumble(1, 0.08, 0.26, 0.065);
+    this.combat.burst(hit.point, hit.outcome.broke !== null || hit.outcome.ignited);
+    if (hit.outcome.broke) this.pulseCamera(0.3, 0.35);
+    const enemy = this.enemies.find((e) => e.aircraft.health === hit.target.health);
+    if (enemy && !enemy.dead && (hit.outcome.killed || hit.target.health.dead)) {
+      this.killEnemy(enemy);
+    }
+  };
+
+  private killEnemy(enemy: Enemy, cause: 'structure' | 'fuel' | 'crash' = 'crash'): void {
+    if (enemy.dead) return;
+    enemy.dead = true;
+    enemy.wreck = 0;
+    enemy.settled = false;
+    enemy.aircraft.health.dead = true;
+    this.kills += 1;
+    this.audio.playAt('crash', enemy.aircraft.state.pos, this.camera.position, cause === 'fuel' ? 1.1 : 1);
+    this.audio.pulseRumble(2, 0.18, 0.38, 0.11);
+    this.combat.burst(enemy.aircraft.state.pos, true);
+    if (cause === 'fuel') {
+      for (let i = 0; i < 3; i++) this.combat.burst(enemy.aircraft.state.pos, true);
+    }
+    this.pulseCamera(0.7, 0.75);
+    this.shake = Math.max(this.shake, 0.35);
+    this.ui.toast('Enemy down', `${this.kills} ${this.kills === 1 ? 'kill' : 'kills'}`);
+  }
+
+  private tickNet(dt: number, player: Aircraft, fire: boolean): void {
+    if (!this.net) return;
+    this.netAcc += dt;
+    const interval = 1 / NET_TICK_HZ;
+    if (this.netAcc < interval) return;
+    this.netAcc %= interval;
+    const att = attitude(player.state);
+    this.net.sendPoseFromWorld(
+      {
+        x: player.state.pos.x,
+        y: player.state.pos.y,
+        z: player.state.pos.z,
+        yaw: att.heading,
+        pitch: att.pitch,
+        roll: att.bank,
+        vx: player.state.vel.x,
+        vy: player.state.vel.y,
+        vz: player.state.vel.z,
+      },
+      fire,
+      player.health.structuralIntegrity(),
+    );
+    // Peers are stubs for now — AI still fills the cell when alone.
+    void this.netPeers;
+  }
+
+  private fallWreck(enemy: Enemy, dt: number): void {
+    if (enemy.settled) return;
+    enemy.wreck += dt;
+    const state = enemy.aircraft.state;
+    state.vel.y -= 9.81 * dt;
+    state.vel.multiplyScalar(1 - 0.18 * dt);
+    state.angVel.x += dt * 0.6;
+    state.angVel.z += dt * 1.1;
+    state.pos.addScaledVector(state.vel, dt);
+    const spin = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(state.angVel.x * dt, state.angVel.y * dt, state.angVel.z * dt),
+    );
+    state.orientation.multiply(spin).normalize();
+    enemy.aircraft.sync(dt);
+    enemy.smoke -= dt;
+    if (enemy.smoke <= 0) {
+      enemy.smoke = 0.05;
+      this.combat.smoke(state.pos, state.vel);
+    }
+    const ground = this.heightAt(state.pos.x, state.pos.z);
+    if (state.pos.y <= ground + 1.2) {
+      // Bounce once then settle — Bevy wreck quiet timer spirit.
+      if (state.vel.y < -2) {
+        state.pos.y = ground + 1.2;
+        state.vel.y *= -0.25;
+        state.vel.x *= 0.55;
+        state.vel.z *= 0.55;
+        state.angVel.multiplyScalar(0.4);
+        this.combat.burst(state.pos, true);
+        this.audio.play('crash', 0.55);
+      } else if (state.vel.length() < 3 || enemy.wreck > 8) {
+        state.pos.y = ground + 0.4;
+        state.vel.set(0, 0, 0);
+        state.angVel.set(0, 0, 0);
+        this.combat.burst(state.pos, true);
+        enemy.settled = true;
+        // Keep wreck visible briefly, then hide.
+        window.setTimeout(() => {
+          if (enemy.aircraft.view) enemy.aircraft.view.visible = false;
+        }, 2500);
+      }
+    } else if (enemy.wreck > 12) {
+      enemy.aircraft.view.visible = false;
+      enemy.settled = true;
+    }
+  }
+
+  private beginDefeat(headline: string, reason: string): void {
+    if (this.pendingDefeat || this.phase === 'over') return;
+    const player = this.player;
+    if (player) {
+      player.health.dead = true;
+      this.playerWreck = 0;
+    }
+    this.pendingDefeat = { headline, reason };
+    this.audio.play('crash', 1);
+    this.pulseCamera(0.8, 1.2);
+    this.shake = Math.max(this.shake, 0.7);
+  }
+
+  private fallPlayerWreck(dt: number): void {
+    const player = this.player;
+    const pending = this.pendingDefeat;
+    if (!player || !pending) return;
+    this.playerWreck += dt;
+    const state = player.state;
+    if (!this.wheelsDown) {
+      state.vel.y -= 9.81 * dt;
+      state.vel.multiplyScalar(1 - 0.2 * dt);
+      state.pos.addScaledVector(state.vel, dt);
+      state.orientation.multiply(
+        new THREE.Quaternion().setFromEuler(new THREE.Euler(dt * 0.7, dt * 0.25, dt * 1.1)),
+      );
+      player.sync(dt);
+      this.combat.smoke(state.pos, state.vel);
+      const ground = this.heightAt(state.pos.x, state.pos.z);
+      if (state.pos.y <= ground + 1.5) {
+        state.pos.y = ground + 0.5;
+        state.vel.multiplyScalar(0.3);
+        state.vel.y = 0;
+        this.combat.burst(state.pos, true);
+      }
+    }
+    if (this.playerWreck >= DEFEAT_SETTLE) {
+      this.finish(false, pending.headline, pending.reason);
+    }
+  }
+
+  private checkGround(dt: number): void {
+    const player = this.player;
+    if (!player || this.phase === 'over' || this.pendingDefeat) return;
+
+    for (const enemy of this.enemies) {
+      if (enemy.dead) continue;
+      const ep = enemy.aircraft.state.pos;
+      if (ep.y < this.heightAt(ep.x, ep.z) + 1.5) {
+        this.killEnemy(enemy, 'crash');
+      }
+    }
+
+    if (this.wheelsDown) return;
+
+    const pos = player.state.pos;
+    const ground = this.heightAt(pos.x, pos.z);
+    const agl = pos.y - ground;
+    if (agl > 2.5) return;
+
+    const speed = player.state.vel.length();
+    const onRunway = this.battlefield.isOnRunway(pos.x, pos.z, 24);
+    const soft = speed < 45 && Math.abs(attitude(player.state).bank) < 0.45;
+    const advice = landingAdvice(player.state, onRunway);
+    if (advice) this.lastLandingAdvice = advice;
+
+    if ((this.phase === 'rtb' || this.mode === 'landing') && onRunway && soft && !advice) {
+      this.wheelsDown = true;
+      this.audio.play('touchdown', 0.8);
+      this.ui.toast('Touchdown', 'Roll out and stop on the strip');
+      this.pulseCamera(0.4, 0.5);
+      pos.y = ground + WHEEL_CLEARANCE;
+      player.state.vel.y = 0;
+      player.state.vel.multiplyScalar(0.85);
+      return;
+    }
+
+    if (speed > 45 || !soft || advice) {
+      this.beginDefeat(
+        'YOU WERE SHOT DOWN',
+        advice ? `Crashed — ${advice.toLowerCase()}.` : 'You flew into the ground.',
+      );
+      return;
+    }
+
+    pos.y = ground + WHEEL_CLEARANCE;
+    player.state.vel.set(0, 0, 0);
+    player.state.angVel.set(0, 0, 0);
+    this.finish(false, 'FLIGHT ENDED', 'Your aircraft came to rest in a field.');
+  }
+
+  private checkPracticeSuccess(): void {
+    const player = this.player;
+    if (!player || this.phase === 'over') return;
+
+    if (this.mode === 'takeoff') {
+      const agl = player.state.pos.y - this.heightAt(player.state.pos.x, player.state.pos.z);
+      const speed = player.state.vel.length();
+      if (!this.wheelsDown && agl > 15 && speed >= TAKEOFF_SPEED) {
+        this.finish(true, 'AIRBORNE', 'Clean takeoff — wheels up and climbing.');
+      }
+      return;
+    }
+
+    if (this.mode === 'landing' || this.phase === 'rtb') {
+      const speed = player.state.vel.length();
+      const onRunway = this.battlefield.isOnRunway(player.state.pos.x, player.state.pos.z, 20);
+      if (this.wheelsDown && onRunway && speed < 2.5) {
+        if (this.mode === 'landing') {
+          this.finish(true, 'TOUCHDOWN', 'Rolled to a stop on the strip.');
+        } else {
+          this.finish(true, 'HOME SAFE', 'You cleared the skies and brought her home.');
+        }
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- waves
+
+  private spawnWave(index: number): void {
+    const player = this.player;
+    const model = this.model;
+    if (!player || !model) return;
+    const def = WAVES[index % WAVES.length] ?? WAVES[0];
+    const fwd = forward(player.state).clone();
+    fwd.y = 0;
+    if (fwd.lengthSq() < 1e-4) fwd.set(0, 0, -1);
+    fwd.normalize();
+    const right = new THREE.Vector3().crossVectors(fwd, new THREE.Vector3(0, 1, 0)).normalize();
+
+    // Bevy: flank ~abeam right, bounce close and below, ahead far out.
+    const bearingYaw = def.approach === 'flank' ? -95 * Math.PI / 180
+      : def.approach === 'bounce' ? 18 * Math.PI / 180
+        : 0;
+    const rot = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), bearingYaw);
+    const inbound = fwd.clone().applyQuaternion(rot);
+    const acrossAxis = right.clone().applyQuaternion(rot);
+    const ahead = def.approach === 'flank' ? Math.max(320, WAVE_AHEAD * 0.42)
+      : def.approach === 'bounce' ? Math.max(280, WAVE_AHEAD * 0.38)
+        : WAVE_AHEAD;
+    const height = def.approach === 'bounce' ? -220
+      : def.approach === 'flank' ? WAVE_UP * 0.25
+        : WAVE_UP;
+    const climb = def.approach === 'bounce' ? WAVE_SPEED * 0.55 : 0;
+
+    for (let slot = 0; slot < def.count; slot += 1) {
+      const across = slot - (def.count - 1) / 2;
+      const pos = player.state.pos.clone()
+        .addScaledVector(inbound, ahead + Math.abs(across) * WAVE_SPACING * 0.5)
+        .addScaledVector(acrossAxis, across * WAVE_SPACING)
+        .add(new THREE.Vector3(0, height, 0));
+      const floor = this.heightAt(pos.x, pos.z) + WAVE_CLEARANCE;
+      pos.y = Math.max(pos.y, floor);
+      if (def.approach === 'bounce') {
+        pos.y = Math.min(pos.y, player.state.pos.y - 120);
+        pos.y = Math.max(pos.y, floor);
+      }
+
+      const isAce = def.ace && slot === def.count - 1;
+      const toward = player.state.pos.clone().sub(pos);
+      toward.y = 0;
+      if (toward.lengthSq() < 1) toward.copy(inbound);
+      toward.normalize();
+      const orientation = new THREE.Quaternion().setFromEuler(
+        new THREE.Euler(0, Math.atan2(toward.x, -toward.z), 0),
+      );
+      const velocity = toward.clone().multiplyScalar(WAVE_SPEED).add(new THREE.Vector3(0, climb, 0));
+
+      const aircraft = new Aircraft(model, {
+        faction: 'enemy',
+        livery: isAce ? LIVERIES.ace : (LIVERIES[def.livery] ?? LIVERIES.tan),
+        pos,
+        velocity,
+        orientation,
+      });
+      this.scene.add(aircraft.view);
+      const waveSkill = isAce ? def.skill * ACE_SKILL : def.skill;
+      this.enemies.push({
+        aircraft,
+        pilot: new Pilot(pilotForDifficulty(this.difficulty, waveSkill)),
+        dead: false,
+        wreck: 0,
+        smoke: 0,
+        settled: false,
+      });
+    }
+
+    this.waveIndex = index;
+    this.waveTimer = WAVE_DELAY;
+  }
+
+  private updateWaves(dt: number): void {
+    if (this.phase === 'over' || this.phase === 'practice') return;
+    if (this.enemies.some((e) => !e.dead)) return;
+
+    if (this.waveIndex < WAVES.length - 1) {
+      this.waveTimer -= dt;
+      if (this.waveTimer <= 0) {
+        this.spawnWave(this.waveIndex + 1);
+        const def = WAVES[this.waveIndex];
+        this.ui.toast(`Wave ${this.waveIndex + 1}`, approachCallout(def.approach));
+        this.pulseCamera(0.65, 0.75);
+        this.audio.play('hit_confirm', 0.55, 0.85);
+      }
+      return;
+    }
+
+    if (this.phase === 'fight') {
+      this.phase = 'rtb';
+      this.guidanceCooldown = 0.5;
+      this.audio.play('hit_confirm', 0.9);
+      this.pulseCamera(0.4, 0.55);
+      this.ui.toast('SKY CLEAR', 'LAND AT BASE TO FINISH');
+    }
+  }
+
+  // --------------------------------------------------------------- camera
+
+  private pulseCamera(strength: number, seconds: number): void {
+    this.beatStrength = Math.max(this.beatStrength, THREE.MathUtils.clamp(strength, 0, 1));
+    this.beatRemaining = Math.max(this.beatRemaining, Math.max(0.05, seconds));
+  }
+
+  private tickBeat(dt: number): number {
+    if (this.beatRemaining <= 0) {
+      this.beatStrength = 0;
+      return 0;
+    }
+    const amount = this.beatStrength * (this.beatRemaining / (this.beatRemaining + dt));
+    this.beatRemaining = Math.max(0, this.beatRemaining - dt);
+    if (this.beatRemaining === 0) this.beatStrength = 0;
+    return amount;
+  }
+
+  private updateCamera(dt: number): void {
+    const player = this.player;
+    if (!player) return;
+    const speed = player.state.vel.length();
+    const fwd = forward(player.state);
+    const beat = this.tickBeat(dt);
+
+    // Right stick (and [,]/ keyboard) orbits chase camera around the plane.
+    const lookX = this.lastInput.lookX;
+    const lookY = this.lastInput.lookY;
+    if (Math.hypot(lookX, lookY) > 0.02 && this.cameraMode === 'chase') {
+      this.orbitYaw += lookX * 2.6 * dt;
+      this.orbitPitch = THREE.MathUtils.clamp(
+        this.orbitPitch + lookY * 1.9 * dt,
+        -0.55,
+        0.78,
+      );
+    } else if (this.cameraMode === 'chase') {
+      const decay = 1 - Math.exp(-0.7 * dt);
+      this.orbitYaw = THREE.MathUtils.lerp(this.orbitYaw, 0, decay);
+      this.orbitPitch = THREE.MathUtils.lerp(this.orbitPitch, 0, decay);
+    }
+
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(player.state.orientation);
+    const fast = THREE.MathUtils.clamp((speed - 40) / 40, 0, 1);
+    if (this.cameraMode === 'cockpit') {
+      this.camera.position.copy(COCKPIT_EYE)
+        .applyQuaternion(player.state.orientation).add(player.state.pos);
+      this.camera.quaternion.copy(player.state.orientation).multiply(COCKPIT_LOOK);
+      this.camera.fov = 62;
+      this.camera.near = 0.07;
+    } else {
+      const worldUp = new THREE.Vector3(0, 1, 0);
+      const back = fwd.clone().negate().applyAxisAngle(worldUp, this.orbitYaw);
+      const right = new THREE.Vector3().crossVectors(worldUp, back).normalize();
+      if (right.lengthSq() > 0) back.applyAxisAngle(right, this.orbitPitch);
+      const lead = player.state.vel.clone().multiplyScalar(0.22);
+      const desired = player.state.pos.clone().add(lead)
+        .addScaledVector(back, 9.5 + 4.5 * fast + 3.5 * beat)
+        .addScaledVector(up, 2.6 + 1.2 * beat);
+      const target = player.state.pos.clone().add(lead).addScaledVector(fwd, 12).addScaledVector(up, 0.5);
+      if (!this.chaseTarget || this.camera.position.distanceToSquared(desired) > 22500) {
+        this.camera.position.copy(desired);
+        this.chaseTarget = target;
+      } else {
+        this.camera.position.lerp(desired, 1 - Math.exp(-dt / 0.22));
+        this.chaseTarget.lerp(target, 1 - Math.exp(-dt / 0.12));
+      }
+      const ground = this.heightAt(this.camera.position.x, this.camera.position.z);
+      this.camera.position.y = Math.max(this.camera.position.y, ground + 1.2);
+      this.camera.up.copy(worldUp.lerp(up, 0.4).normalize());
+      this.camera.lookAt(this.chaseTarget);
+      this.camera.fov = 62 + 10 * fast + 8 * beat;
+      this.camera.near = 0.5;
+    }
+
+    if (this.shake > 0 && dt > 0) {
+      this.shake = Math.max(0, this.shake - dt * 2.4);
+      this.camera.position.x += (Math.random() - 0.5) * this.shake * 3;
+      this.camera.position.y += (Math.random() - 0.5) * this.shake * 3;
+    }
+
+    this.camera.updateProjectionMatrix();
+
+    const flightFwd = forward(player.state);
+    this.terrain.update(player.state.pos, new THREE.Vector3(flightFwd.x, 0, flightFwd.z));
+
+    const moved = Math.hypot(player.state.pos.x - this.lastElevation.x, player.state.pos.z - this.lastElevation.y);
+    if (moved > 400) {
+      this.lastElevation.set(player.state.pos.x, player.state.pos.z);
+      if (!this.battlefield.windsor) {
+        const focus = this.battlefield.lodFocus(player.state.pos, flightFwd);
+        this.battlefield.elevation.ensureAround(focus.x, focus.z, {
+          x: this.battlefield.runway.cx,
+          z: this.battlefield.runway.cz,
+        });
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------ hud
+
+  private screenPoint(x: number, y: number): HudPoint {
+    return {
+      x: (x * 0.5 + 0.5) * this.canvas.clientWidth,
+      y: (-y * 0.5 + 0.5) * this.canvas.clientHeight,
+    };
+  }
+
+  private targetCue(position: THREE.Vector3, distance: number): HudData['target'] {
+    const projected = position.clone().project(this.camera);
+    if (projected.z > -1 && projected.z < 1
+        && Math.abs(projected.x) < 0.88 && Math.abs(projected.y) < 0.80) {
+      return { ...this.screenPoint(projected.x, projected.y), distance, bearing: null };
+    }
+
+    // Screen direction comes from camera space so targets behind us stay
+    // on their actual side, even though perspective projection flips them.
+    const view = position.clone().applyMatrix4(this.camera.matrixWorldInverse);
+    const x = view.x / this.camera.aspect;
+    const y = Math.abs(x) + Math.abs(view.y) < 0.01 ? -1 : view.y;
+    const wide = this.canvas.clientWidth >= 700;
+    const edge = Math.max(Math.abs(x) / (wide ? 0.84 : 0.73), Math.abs(y) / 0.66);
+    return {
+      ...this.screenPoint(x / edge, y / edge),
+      distance,
+      bearing: Math.atan2(-y, x * this.camera.aspect),
+    };
+  }
+
+  private enemyStatus(position: THREE.Vector3): {
+    enemy: Enemy | null; distanceSquared: number; count: number;
+  } {
+    let nearest: Enemy | null = null;
+    let distanceSquared = Infinity;
+    let count = 0;
+    for (const enemy of this.enemies) {
+      if (enemy.dead || enemy.aircraft.health.dead) continue;
+      count += 1;
+      const distance = enemy.aircraft.state.pos.distanceToSquared(position);
+      if (distance < distanceSquared) {
+        distanceSquared = distance;
+        nearest = enemy;
+      }
+    }
+    return { enemy: nearest, distanceSquared, count };
+  }
+
+  private updateHud(): void {
+    const player = this.player;
+    if (!player) return;
+    const att = attitude(player.state);
+    const instruments = measure(player.state, player.params);
+    if (this.cameraMode === 'cockpit') {
+      const rpm = player.health.engineFraction() > 0.1
+        ? 600 + 800 * this.lastInput.throttle
+        : instruments.speed * 5;
+      player.updateInstruments(instruments.speed, player.state.pos.y, rpm);
+    }
+
+    const { enemy: nearest, distanceSquared, count: liveEnemies } = this.enemyStatus(player.state.pos);
+
+    const inCombat = this.phase === 'fight' && this.isCombatMode();
+    const target = inCombat && nearest
+      ? this.targetCue(nearest.aircraft.state.pos, Math.sqrt(distanceSquared))
+      : null;
+    const shot = target && target.bearing === null && nearest
+      ? gunIntercept(player.state, nearest.aircraft.state)
+      : null;
+    const lead = shot && shot.time < BULLET_LIFE && target && target.distance <= AIM_ASSIST_RANGE
+      ? shot.impact.clone().project(this.camera)
+      : null;
+    const leadCue = lead && lead.z > -1 && lead.z < 1 && Math.abs(lead.x) < 0.94 && Math.abs(lead.y) < 0.90
+      ? this.screenPoint(lead.x, lead.y)
+      : null;
+    const sight = inCombat ? this.combat.sightPoint(player.state, leadCue ? shot?.distance : undefined)
+      .project(this.camera) : null;
+    const aim = sight && sight.z > -1 && sight.z < 1 && Math.abs(sight.x) < 1 && Math.abs(sight.y) < 1
+      ? this.screenPoint(sight.x, sight.y)
+      : null;
+    const showBase = this.phase === 'rtb' || this.mode === 'landing' || this.mode === 'takeoff';
+    this.runwayGuide.visible = showBase && this.mode !== 'takeoff';
+    if (this.runwayGuide.visible) {
+      const distance = player.state.pos.distanceTo(this.runwayGuide.position);
+      const scale = THREE.MathUtils.clamp(distance / 320, 0.23, 1.2);
+      // Keep the chevron in view on short final while its mast stays anchored.
+      this.runwayGuide.scale.setScalar(scale);
+    }
+
+
+    let guidance: string | null = null;
+    if (this.phase === 'rtb') {
+      const near = this.battlefield.isOnRunway(player.state.pos.x, player.state.pos.z, 120);
+      guidance = near
+        ? 'LAND AT BASE — STOP ON THE STRIP'
+        : 'SKY CLEAR — LAND AT BASE TO FINISH';
+    } else if (this.mode === 'landing') {
+      guidance = 'LAND AT BASE — STOP ON THE STRIP TO END';
+    } else if (this.mode === 'takeoff' && this.wheelsDown) {
+      guidance = 'OPEN THROTTLE · PULL UP PAST TAKEOFF SPEED';
+    }
+
+    let gunsStatus: string | null = null;
+    if (this.isCombatMode()) {
+      const guns = player.guns;
+      if (guns.unjam > 0) {
+        gunsStatus = 'CLEARING JAM…';
+      } else if (guns.jammed) {
+        gunsStatus = this.input.xboxConnected
+          ? 'GUNS JAMMED — RELEASE RT / B'
+          : 'GUNS JAMMED — B TO CLEAR';
+      } else if (guns.rearmElapsed > 0) {
+        gunsStatus = `REARMING ${Math.ceil(REARM_SECONDS - guns.rearmElapsed)}s`;
+      } else if (guns.ammo <= GUNS.ammo / 2 && guns.needsRearm()) {
+        gunsStatus = 'LOW AMMO';
+      }
+    }
+
+    this.ui.updateHud({
+      speed: instruments.speed,
+      altitude: player.state.pos.y - this.heightAt(player.state.pos.x, player.state.pos.z),
+      heading: (att.heading * 180) / Math.PI,
+      throttle: this.lastInput.throttle,
+      ammo: player.guns.ammo,
+      health: player.health.structuralIntegrity(),
+      enemies: liveEnemies,
+      kills: this.kills,
+      phase: this.phase,
+      guidance,
+      gunsStatus,
+      target,
+      aim,
+      leadCue,
+    });
+  }
+
+  private finish(won: boolean, headline: string, reason: string): void {
+    if (this.phase === 'over') return;
+    this.phase = 'over';
+    this.pendingDefeat = null;
+    this.audio.stopEngine();
+    if (won) this.pulseCamera(0.35, 0.4);
+    const accuracy = this.shots > 0 ? this.hits / this.shots : 0;
+    const advice = !won && this.lastLandingAdvice
+      ? `${reason} (${this.lastLandingAdvice})`
+      : reason;
+    this.ui.showDebrief(
+      {
+        won,
+        headline,
+        reason: advice,
+        kills: this.kills,
+        hits: this.hits,
+        shots: this.shots,
+        accuracy,
+        time: this.time,
+      },
+      () => {
+        this.stop();
+        this.onRestart();
+      },
+      () => {
+        this.stop();
+        this.onExit();
+      },
+    );
+  }
+}
+
+function buildRunwayGuide(battlefield: Battlefield): THREE.Group {
+  const { cx, cz, heading, length } = battlefield.runway;
+  const x = cx - Math.sin(heading) * length / 2;
+  const z = cz + Math.cos(heading) * length / 2;
+  const group = new THREE.Group();
+  group.position.set(x, battlefield.heightAt(x, z) + 0.5, z);
+  group.rotation.y = -heading;
+  group.visible = false;
+  const cyan = 0x78f0dc;
+  const mast = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 44, 0)]),
+    new THREE.LineBasicMaterial({ color: cyan, transparent: true, opacity: 0.85, depthWrite: false, depthTest: false }),
+  );
+  mast.renderOrder = 5;
+  const arrow = new THREE.Shape();
+  arrow.moveTo(-10, 5);
+  arrow.lineTo(-10, 0);
+  arrow.lineTo(0, -8);
+  arrow.lineTo(10, 0);
+  arrow.lineTo(10, 5);
+  arrow.lineTo(0, -3);
+  arrow.closePath();
+  const chevron = new THREE.Mesh(
+    new THREE.ShapeGeometry(arrow),
+    new THREE.MeshBasicMaterial({ color: cyan, side: THREE.DoubleSide }),
+  );
+  chevron.position.y = 44;
+  const fin = new THREE.Mesh(
+    new THREE.ConeGeometry(6, 13, 3),
+    new THREE.MeshBasicMaterial({ color: cyan }),
+  );
+  fin.rotation.x = -Math.PI / 2;
+  fin.position.y = 53;
+  group.add(mast, chevron, fin);
+  return group;
+}
+

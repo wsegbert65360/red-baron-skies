@@ -1,0 +1,23 @@
+# Windsor, Missouri (ZIP 65360)
+
+- Center: 38.5322401 N, 93.5221545 W, from [USGS GNIS](https://edits.nationalmap.gov/apps/gaz-domestic/public/summary/729832).
+- Aerial photography: [USDA NAIP via USGS The National Map](https://imagery.nationalmap.gov/arcgis/rest/services/USGSNAIPImagery/ImageServer), public domain.
+- Low-altitude photography: Missouri 2023–2024 statewide six-inch orthophotography, distributed by the [Missouri Spatial Data Information Service](https://msdis.missouri.edu/web-services/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The game reprojects, crops, resamples, compresses and blends the imagery.
+- Elevation: [USGS 3DEP](https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer), public domain.
+
+All map layers are centered on Windsor, projected north-up in EPSG:3857 with the scale corrected at the center latitude.
+
+| Layer | Footprint | Aerial pixel spacing | Elevation mesh spacing |
+| --- | --- | ---: | ---: |
+| Region | 64 × 64 km | 16 m | 62.5 m |
+| Overview | 16 × 16 km | 4 m | 15.625 m |
+| Windsor center | 4 × 4 km | 1 m | 1.953 m |
+| Detail tiles | 2 × 2 km each | 0.601 m | Uses the terrain mesh below the tile |
+| Low-altitude tiles | 500 × 500 m each | 0.150 m | Uses the terrain mesh below the tile |
+
+The game keeps the offline layers available throughout a flight. NAIP detail tiles cover a square about 4 km across centered on the aircraft. Missouri's six-inch imagery blends in during descent below about 315 m above ground and reaches full strength below 100 m near the aircraft. The 8 km square around Windsor ships with NAIP detail tiles. Downtown Windsor and the grass strip ship with six-inch tiles. The game fetches and caches additional tiles on demand. Until a tile arrives, the surrounding imagery fills in.
+
+**Web progressive LOD:** the browser keeps the three bundled JPG/DM sheets and streams additional USGS NAIP overlays (~2 km / ~0.5 km) while flying, prioritizing the strip corridor, then under-aircraft, then forward. Missouri MSDIS 15 cm orthophoto is **not** fetched in-browser (ToS / CORS); ship an edge proxy before enabling that layer.
+
+Elevation files store unsigned little-endian 16-bit decimeters in row order from northwest to southeast. The center uses the public-domain [USGS 1-metre bare-earth DEM for MO_7County_D23](https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1m/Projects/MO_7County_D23/TIFF/USGS_1M_15_x45y427_MO_7County_D23.tif) and blends into the overview over 125 m. The overview blends into the region over 500 m. Rendering and ground collision sample the same elevation grids.
+
