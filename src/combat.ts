@@ -57,6 +57,10 @@ export class Health {
   fuelRuptured = false;
   overloadSeconds = 0;
   dead = false;
+  /** Cumulative bullet damage (Bevy Health.damage_taken). */
+  damageTaken = 0;
+  /** Rounds that struck this airframe. */
+  hitsTaken = 0;
   private params: DamageParams;
 
   constructor(params: DamageParams = DAMAGE) {
@@ -185,6 +189,8 @@ export function applyDamage(
 
   const before = health.hp[part];
   health.hp[part] = Math.max(0, before - amount);
+  health.hitsTaken += 1;
+  health.damageTaken += amount;
 
   if (before > 0 && health.hp[part] <= 0) {
     outcome.broke = part;

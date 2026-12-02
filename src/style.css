@@ -648,6 +648,19 @@ h1.title em { color: var(--red-bright); font-style: normal; }
 .stat { border: 1px solid rgba(176,138,74,0.25); padding: 10px 12px; background: rgba(0,0,0,0.18); }
 .stat .k { font-size: 9px; letter-spacing: 0.2em; text-transform: uppercase; color: var(--brass); }
 .stat .v { font-family: var(--mono); font-size: 22px; color: var(--paper); margin-top: 3px; }
+.debrief-advice {
+  margin: 0 0 4px;
+  font-size: 13px;
+  color: var(--paper);
+  opacity: 0.92;
+}
+.debrief-advice .k {
+  font-size: 9px;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--brass);
+  margin-right: 8px;
+}
 
 @media (max-width: 620px) {
   .screen { padding: 14px; }

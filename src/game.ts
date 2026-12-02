@@ -1164,8 +1164,8 @@ export class Game {
 
     if (speed > 45 || !soft || advice) {
       this.beginDefeat(
-        'YOU WERE SHOT DOWN',
-        advice ? `Crashed — ${advice.toLowerCase()}.` : 'You flew into the ground.',
+        advice ? 'LANDING MISSED' : 'YOU WERE SHOT DOWN',
+        advice ? advice : 'You flew into the ground.',
         null,
       );
       return;
@@ -1646,19 +1646,25 @@ export class Game {
     this.audio.stopEngine();
     if (won) this.pulseCamera(0.35, 0.4);
     const accuracy = this.shots > 0 ? this.hits / this.shots : 0;
-    const advice = !won && this.lastLandingAdvice
-      ? `${reason} (${this.lastLandingAdvice})`
-      : reason;
+    const combatWaves = this.mode === 'sortie' || this.mode === 'shared';
+    const player = this.player;
     this.ui.showDebrief(
       {
         won,
         headline,
-        reason: advice,
+        reason,
         kills: this.kills,
+        // One-life web: a lost sortie counts as a single death; mid-sortie respawn deferred.
+        deaths: won ? 0 : 1,
         hits: this.hits,
         shots: this.shots,
         accuracy,
         time: this.time,
+        hitsTaken: player?.health.hitsTaken ?? 0,
+        damageTaken: player?.health.damageTaken ?? 0,
+        wave: combatWaves ? Math.min(this.waveIndex + 1, WAVES.length) : 0,
+        waves: combatWaves ? WAVES.length : 0,
+        landingAdvice: this.lastLandingAdvice,
       },
       () => {
         this.stop();
