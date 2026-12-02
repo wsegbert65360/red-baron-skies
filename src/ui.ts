@@ -49,10 +49,21 @@ export interface DebriefData {
   headline: string;
   reason: string;
   kills: number;
+  /** Player lives lost this sortie (one-life web → 0 win / 1 defeat). */
+  deaths: number;
   hits: number;
   shots: number;
   accuracy: number;
   time: number;
+  /** Enemy rounds that struck the player. */
+  hitsTaken: number;
+  /** Cumulative bullet damage on the player. */
+  damageTaken: number;
+  /** Waves reached / plan size (0/0 in practice). */
+  wave: number;
+  waves: number;
+  /** Last landing cue when the sortie ended on a bad approach. */
+  landingAdvice: string | null;
 }
 
 export interface MenuChoice {
@@ -1135,13 +1146,24 @@ export class UI {
     this.hideHud();
     this.debrief.classList.remove('hidden');
     const panel = this.debrief.querySelector('.panel') as HTMLElement;
+    const waveLabel = data.waves > 0 ? `${data.wave}/${data.waves}` : '—';
+    // Bevy: landing advice becomes the debrief subtitle when the approach failed.
+    const subtitle = data.landingAdvice && !data.won ? data.landingAdvice : data.reason;
+    const adviceNote = data.landingAdvice && data.won
+      ? `<p class="debrief-advice"><span class="k">Landing</span> ${data.landingAdvice}</p>`
+      : '';
     panel.innerHTML = `
       <div class="eyebrow">${data.won ? 'Mission complete' : 'Sortie ended'}</div>
       <h1 class="title">${data.headline}</h1>
-      <p class="subtitle">${data.reason}</p>
+      <p class="subtitle">${subtitle}</p>
+      ${adviceNote}
       <div class="rule"></div>
       <div class="debrief-stats">
         <div class="stat"><div class="k">Kills</div><div class="v">${data.kills}</div></div>
+        <div class="stat"><div class="k">Deaths</div><div class="v">${data.deaths}</div></div>
+        <div class="stat"><div class="k">Wave</div><div class="v">${waveLabel}</div></div>
+        <div class="stat"><div class="k">Damage</div><div class="v">${Math.round(data.damageTaken)}</div></div>
+        <div class="stat"><div class="k">Hits taken</div><div class="v">${data.hitsTaken}</div></div>
         <div class="stat"><div class="k">Hits</div><div class="v">${data.hits}</div></div>
         <div class="stat"><div class="k">Shots</div><div class="v">${data.shots}</div></div>
         <div class="stat"><div class="k">Accuracy</div><div class="v">${Math.round(data.accuracy * 100)}%</div></div>
