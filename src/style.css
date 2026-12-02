@@ -391,7 +391,16 @@ h1.title em { color: var(--red-bright); font-style: normal; }
   color: #f0c27a;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
 }
+.guns-status.warn { color: #ff9157; }
 .guns-status.hidden { display: none; }
+.hud-phase, .hud-range {
+  font-size: clamp(13px, 1.8vw, 18px);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  max-width: min(42vw, 280px);
+  margin-left: auto;
+}
+.hud-range.rtb { color: #9ff5e4; }
 .hud-bar { width: 120px; height: 4px; background: rgba(0,0,0,0.5); margin-top: 4px; border: 1px solid rgba(242,230,201,0.25); }
 .hud-bar span { display: block; height: 100%; background: var(--hud); transition: width 0.15s linear; }
 .hud-bar.red span { background: var(--red-bright); }
@@ -425,22 +434,40 @@ h1.title em { color: var(--red-bright); font-style: normal; }
 }
 
 .target-marker {
-  position: absolute; width: 28px; height: 28px; transform: translate(-50%, -50%);
-  border: 1px solid #f1a259; border-radius: 50%; pointer-events: none;
-  filter: drop-shadow(0 1px 1px #160d07);
+  position: absolute; width: 44px; height: 44px; transform: translate(-50%, -50%);
+  pointer-events: none; filter: drop-shadow(0 1px 1px #160d07);
 }
+.target-marker .box { position: absolute; inset: 0; }
+.target-marker .box .edge {
+  position: absolute; display: block; background: #f0b84a;
+  box-shadow: 0 0 0 1px rgba(18, 10, 4, 0.75);
+}
+.target-marker .box .n, .target-marker .box .s {
+  left: 8px; right: 8px; height: 2px;
+}
+.target-marker .box .n { top: 0; }
+.target-marker .box .s { bottom: 0; }
+.target-marker .box .e, .target-marker .box .w {
+  top: 8px; bottom: 8px; width: 2px;
+}
+.target-marker .box .e { right: 0; }
+.target-marker .box .w { left: 0; }
 .target-marker .bearing { display: none; }
-.target-marker.offscreen { border-color: transparent; }
+.target-marker.close .box,
+.target-marker.offscreen .box { display: none; }
 .target-marker.offscreen .bearing {
-  display: block; position: absolute; inset: 3px; background: #f1a259;
-  clip-path: polygon(12% 18%, 92% 50%, 12% 82%, 35% 50%);
-  transform: rotate(var(--bearing));
+  display: block; position: absolute; left: 50%; top: 50%;
+  width: 22px; height: 18px; margin: -9px 0 0 -11px; background: #ff7358;
+  clip-path: polygon(50% 0%, 100% 100%, 50% 72%, 0% 100%);
+  transform: rotate(var(--bearing, 0rad));
+  transform-origin: 50% 60%;
 }
 .target-marker .dist {
-  position: absolute; top: 30px; left: 50%; transform: translateX(-50%);
+  position: absolute; top: calc(100% + 4px); left: 50%; transform: translateX(-50%);
   font-family: var(--mono); font-size: 12px; font-weight: 700; color: var(--hud);
   white-space: nowrap; text-shadow: 0 1px 2px #000;
 }
+.target-marker.offscreen .dist { color: #ffb9a8; }
 .pause-screen { background: rgba(12, 14, 12, 0.66); }
 .pause-screen .panel { width: min(540px, 100%); }
 .pause-screen .btn:focus-visible { outline: 2px solid var(--paper); outline-offset: 3px; }

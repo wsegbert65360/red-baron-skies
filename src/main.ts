@@ -116,6 +116,7 @@ async function boot(): Promise<void> {
       input.calibrateTilt();
       ui.toast('Tilt calibrated');
     },
+    cycleTarget: () => game?.cycleTarget(),
     view: () => game?.toggleView(),
     pause: () => game?.togglePause(),
     exit: () => game?.leave(),
@@ -348,6 +349,8 @@ async function boot(): Promise<void> {
       game.togglePause();
     } else if (pressed(XBOX.rightStick)) {
       game.toggleView();
+    } else if (pressed(XBOX.leftStick)) {
+      game.cycleTarget();
     }
   };
   requestAnimationFrame(pollXbox);

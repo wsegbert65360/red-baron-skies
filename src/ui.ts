@@ -14,6 +14,8 @@ export type Mode = 'sortie' | 'takeoff' | 'landing' | 'shared';
 
 export interface HudPoint { x: number; y: number }
 
+export type TargetMark = 'box' | 'arrow' | 'close';
+
 export interface HudData {
   speed: number;
   altitude: number;
@@ -24,10 +26,20 @@ export interface HudData {
   enemies: number;
   kills: number;
   phase: 'fight' | 'rtb' | 'practice' | 'over';
+  /** Wave / RTB / shared cell line (Bevy combat panel). */
+  combatPhase: string | null;
+  /** TARGET Xm / SKY CLEAR / LAND… */
+  combatRange: string | null;
   guidance: string | null;
-  /** Combat strip line: jam / low ammo / rearm progress. */
+  /** Combat strip line: jam / low ammo / rearm / HIT / stall. */
   gunsStatus: string | null;
-  target: (HudPoint & { distance: number; bearing: number | null }) | null;
+  /** Warn-tint the guns / guidance strip (jam, fire, stall). */
+  gunsWarn: boolean;
+  target: (HudPoint & {
+    distance: number;
+    bearing: number | null;
+    mark: TargetMark;
+  }) | null;
   aim: HudPoint | null;
   leadCue: HudPoint | null;
 }
@@ -616,10 +628,12 @@ export class UI {
         <div class="hud-value" id="hud-speed">0 km/h</div>
       </div>
       <div class="hud-corner hud-tr">
-        <div class="hud-label">Enemies</div>
-        <div class="hud-value" id="hud-enemies">0</div>
-        <div class="hud-label" style="margin-top:8px">Kills</div>
-        <div class="hud-value" id="hud-kills">0</div>
+        <div class="hud-label" id="hud-phase-label">Sortie</div>
+        <div class="hud-value hud-phase" id="hud-phase">—</div>
+        <div class="hud-label" style="margin-top:8px">Target</div>
+        <div class="hud-value hud-range" id="hud-range">SKY CLEAR</div>
+        <div class="hud-label" style="margin-top:8px">Enemies · Kills</div>
+        <div class="hud-value" id="hud-enemies">0 · 0</div>
       </div>
       <div class="hud-corner hud-bl">
         <div class="hud-label">Throttle</div>
@@ -637,13 +651,14 @@ export class UI {
       <div id="guidance" class="guidance hidden"></div>
       <div id="lead-cue" hidden aria-hidden="true"></div>
       <div id="crosshair"><span class="ring"></span><span class="dot"></span></div>
-      <div id="hint">Xbox: left stick fly · RT fire · B unjam · A/LT throttle · LB/RB rudder · RS click view · Menu pause</div>
+      <div id="hint">Xbox: stick fly · RT fire · LS click / T next target · B unjam · RS click view · Menu pause</div>
       <div id="touch-controls">
         <button type="button" class="touch-btn" data-touch="throttle-up" aria-label="Throttle up">THR+</button>
         <button type="button" class="touch-btn" data-touch="throttle-down" aria-label="Throttle down">THR−</button>
         <button type="button" class="touch-btn fire" data-touch="fire" aria-label="Fire guns">FIRE</button>
         <button type="button" class="touch-btn calibrate" data-touch="calibrate" aria-label="Calibrate tilt">LEVEL</button>
         <div class="touch-actions">
+          <button type="button" class="touch-btn" data-touch="target" aria-label="Cycle target">TGT</button>
           <button type="button" class="touch-btn" data-touch="view" aria-label="Switch camera">VIEW</button>
           <button type="button" class="touch-btn" data-touch="pause" aria-label="Pause or resume" aria-pressed="false">PAUSE</button>
           <button type="button" class="touch-btn" data-touch="exit" aria-label="Return to menu">EXIT</button>
@@ -676,6 +691,7 @@ export class UI {
     setTouchFire: (active: boolean) => void;
     setTouchThrottle: (dir: number) => void;
     calibrateTilt: () => void;
+    cycleTarget: () => void;
     view: () => void;
     pause: () => void;
     exit: () => void;
@@ -712,6 +728,7 @@ export class UI {
       input.setTouchThrottle(Number(up) - Number(down));
     });
     root.querySelector('[data-touch="calibrate"]')?.addEventListener('click', input.calibrateTilt);
+    root.querySelector('[data-touch="target"]')?.addEventListener('click', input.cycleTarget);
     root.querySelector('[data-touch="view"]')?.addEventListener('click', input.view);
     root.querySelector('[data-touch="pause"]')?.addEventListener('click', input.pause);
     root.querySelector('[data-touch="exit"]')?.addEventListener('click', input.exit);
@@ -770,7 +787,14 @@ export class UI {
     const marker = document.createElement('div');
     marker.className = 'target-marker';
     marker.style.display = 'none';
-    marker.innerHTML = '<span class="bearing" aria-hidden="true"></span><span class="dist"></span>';
+    marker.innerHTML = [
+      '<span class="box" aria-hidden="true">',
+      '<i class="edge n"></i><i class="edge e"></i>',
+      '<i class="edge s"></i><i class="edge w"></i>',
+      '</span>',
+      '<span class="bearing" aria-hidden="true"></span>',
+      '<span class="dist"></span>',
+    ].join('');
     this.root.appendChild(marker);
     return marker;
   }
@@ -1014,8 +1038,9 @@ export class UI {
     };
     set('hud-alt', `${Math.round(data.altitude)} m`);
     set('hud-speed', `${Math.round(data.speed * 3.6)} km/h`);
-    set('hud-enemies', `${data.enemies}`);
-    set('hud-kills', `${data.kills}`);
+    set('hud-phase', data.combatPhase ?? '—');
+    set('hud-range', data.combatRange ?? 'SKY CLEAR');
+    set('hud-enemies', `${data.enemies} · ${data.kills}`);
     set('hud-ammo', `${data.ammo}`);
     set('hud-heading', `${Math.round(((data.heading % 360) + 360) % 360)}°`);
 
@@ -1024,11 +1049,16 @@ export class UI {
       if (data.gunsStatus) {
         gunsEl.textContent = data.gunsStatus;
         gunsEl.classList.remove('hidden');
+        gunsEl.classList.toggle('warn', data.gunsWarn);
       } else {
         gunsEl.textContent = '';
         gunsEl.classList.add('hidden');
+        gunsEl.classList.remove('warn');
       }
     }
+
+    const rangeEl = this.hud.querySelector('#hud-range') as HTMLElement | null;
+    if (rangeEl) rangeEl.classList.toggle('rtb', data.phase === 'rtb');
 
     const throttleBar = this.hud.querySelector('#hud-throttle-bar span') as HTMLElement | null;
     if (throttleBar) throttleBar.style.width = `${Math.round(data.throttle * 100)}%`;
@@ -1064,7 +1094,9 @@ export class UI {
       return;
     }
     this.marker.style.display = 'block';
-    this.marker.classList.toggle('offscreen', target.bearing !== null);
+    this.marker.classList.toggle('offscreen', target.mark === 'arrow');
+    this.marker.classList.toggle('close', target.mark === 'close');
+    this.marker.classList.toggle('boxed', target.mark === 'box');
     if (target.bearing !== null) this.marker.style.setProperty('--bearing', `${target.bearing}rad`);
     this.marker.style.left = `${target.x}px`;
     this.marker.style.top = `${target.y}px`;
