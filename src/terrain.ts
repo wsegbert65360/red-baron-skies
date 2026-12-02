@@ -36,15 +36,16 @@ export class Battlefield {
     if (this.windsor) {
       // Progressive in-flight overlays (Bevy 2 km NAIP spirit). MSDIS 15 cm
       // needs a ToS-aware edge proxy — see public/windsor/SOURCES.md.
-      this.imagery.push(new ImageryLayer(origin, 1, 2048, 1024));
-      this.imagery.push(new ImageryLayer(origin, 2, 512, 768));
+      // Pixel counts stay inside browser + Freebuff memory (streamed, not shipped).
+      this.imagery.push(new ImageryLayer(origin, 1, 2048, 1280));
+      this.imagery.push(new ImageryLayer(origin, 2, 640, 896));
       return;
     }
     // 0 = 16 km overview, 1 = 4 km midfield, 2 = 1 km detail.
-    // Pixel sizes stay modest so free USGS NAIP requests stay within browser memory.
-    this.imagery.push(new ImageryLayer(origin, 0, 16384, 1024));
-    this.imagery.push(new ImageryLayer(origin, 1, 4096, 1024));
-    this.imagery.push(new ImageryLayer(origin, 2, 1024, 768));
+    // Modest USGS NAIP sizes — higher than before, still free-tier friendly.
+    this.imagery.push(new ImageryLayer(origin, 0, 16384, 1280));
+    this.imagery.push(new ImageryLayer(origin, 1, 4096, 1280));
+    this.imagery.push(new ImageryLayer(origin, 2, 1024, 1024));
   }
 
   /**
@@ -203,20 +204,20 @@ export class TerrainRenderer {
       for (const layer of battlefield.imagery) layer.setCentre(focus.x, focus.z);
       // Progressive overlays on top of the static Windsor sheets.
       if (battlefield.imagery[0]) {
-        this.streamMid = this.buildMesh(2048, 96, 3, battlefield.imagery[0]);
+        this.streamMid = this.buildMesh(2048, 128, 3, battlefield.imagery[0]);
         this.group.add(this.streamMid);
       }
       if (battlefield.imagery[1]) {
-        this.streamDetail = this.buildMesh(512, 64, 4, battlefield.imagery[1]);
+        this.streamDetail = this.buildMesh(640, 96, 4, battlefield.imagery[1]);
         this.group.add(this.streamDetail);
       }
       void this.primeImagery();
     } else {
       const start = battlefield.startPosition();
       for (const layer of battlefield.imagery) layer.setCentre(start.x, start.z);
-      this.overview = this.buildMesh(16384, 192, 0, battlefield.imagery[0]);
-      this.midfield = this.buildMesh(4096, 128, 1, battlefield.imagery[1]);
-      this.detail = this.buildMesh(1024, 96, 2, battlefield.imagery[2]);
+      this.overview = this.buildMesh(16384, 224, 0, battlefield.imagery[0]);
+      this.midfield = this.buildMesh(4096, 160, 1, battlefield.imagery[1]);
+      this.detail = this.buildMesh(1024, 128, 2, battlefield.imagery[2]);
       this.group.add(this.buildRunway());
       void this.primeImagery();
     }
@@ -299,10 +300,12 @@ export class TerrainRenderer {
     geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
     geometry.setIndex(indices);
     geometry.computeVertexNormals();
+    // Flat shading off — smooth normals read hills closer to Bevy aerial lighting.
     const material = new THREE.MeshStandardMaterial({
       map: layer.texture,
-      roughness: 0.96,
+      roughness: 0.92,
       metalness: 0,
+      envMapIntensity: 0.35,
       polygonOffset: true,
       polygonOffsetFactor: -level * 2,
       polygonOffsetUnits: -level * 2,
@@ -310,7 +313,7 @@ export class TerrainRenderer {
     const mesh = new THREE.Mesh(geometry, material);
     mesh.name = `terrain-${level}`;
     mesh.frustumCulled = false;
-    mesh.receiveShadow = false;
+    mesh.receiveShadow = true;
     return mesh;
   }
 
@@ -330,7 +333,7 @@ export class TerrainRenderer {
     mesh.position.set(r.cx, r.elevation + 0.06, r.cz);
     mesh.rotation.y = Math.PI / 2 - r.heading;
     mesh.name = 'runway';
-    mesh.receiveShadow = false;
+    mesh.receiveShadow = true;
     return mesh;
   }
 
@@ -429,15 +432,15 @@ export class TerrainRenderer {
     const mid = this.battlefield.imagery[1];
     const detail = this.battlefield.imagery[2];
     const midMove = Math.hypot(focus.x - mid.rect.cx, focus.z - mid.rect.cz);
-    if (midMove > 900) {
+    if (midMove > 720) {
       mid.setCentre(focus.x, focus.z);
-      this.rebuild(this.midfield, 4096, 128, mid.rect.cx, mid.rect.cz, 1);
+      this.rebuild(this.midfield, 4096, 160, mid.rect.cx, mid.rect.cz, 1);
       void mid.load();
     }
     const detailMove = Math.hypot(focus.x - detail.rect.cx, focus.z - detail.rect.cz);
-    if (detailMove > 260) {
+    if (detailMove > 180) {
       detail.setCentre(focus.x, focus.z);
-      this.rebuild(this.detail, 1024, 96, detail.rect.cx, detail.rect.cz, 2);
+      this.rebuild(this.detail, 1024, 128, detail.rect.cx, detail.rect.cz, 2);
       void detail.load();
     }
     this.syncLayer(this.overview, overview);
@@ -452,15 +455,15 @@ export class TerrainRenderer {
 
     const moved = Math.hypot(fx - this.lastFocus.x, fz - this.lastFocus.y);
     const midMove = Math.hypot(fx - mid.rect.cx, fz - mid.rect.cz);
-    if (midMove > 480 || moved > 480) {
+    if (midMove > 360 || moved > 360) {
       mid.setCentre(fx, fz);
-      this.rebuild(this.streamMid, 2048, 96, mid.rect.cx, mid.rect.cz, 3);
+      this.rebuild(this.streamMid, 2048, 128, mid.rect.cx, mid.rect.cz, 3);
       void mid.load();
     }
     const detailMove = Math.hypot(fx - detail.rect.cx, fz - detail.rect.cz);
-    if (detailMove > 140 || moved > 140) {
+    if (detailMove > 110 || moved > 110) {
       detail.setCentre(fx, fz);
-      this.rebuild(this.streamDetail, 512, 64, detail.rect.cx, detail.rect.cz, 4);
+      this.rebuild(this.streamDetail, 640, 96, detail.rect.cx, detail.rect.cz, 4);
       void detail.load();
     }
     this.lastFocus.set(fx, fz);
@@ -482,20 +485,20 @@ export class TerrainRenderer {
     if (this.battlefield.windsor) {
       if (this.streamMid && this.battlefield.imagery[0]) {
         const m = this.battlefield.imagery[0];
-        this.rebuild(this.streamMid, 2048, 96, m.rect.cx, m.rect.cz, 3);
+        this.rebuild(this.streamMid, 2048, 128, m.rect.cx, m.rect.cz, 3);
       }
       if (this.streamDetail && this.battlefield.imagery[1]) {
         const d = this.battlefield.imagery[1];
-        this.rebuild(this.streamDetail, 512, 64, d.rect.cx, d.rect.cz, 4);
+        this.rebuild(this.streamDetail, 640, 96, d.rect.cx, d.rect.cz, 4);
       }
       return;
     }
     const o = this.battlefield.imagery[0];
-    this.rebuild(this.overview, 16384, 192, o.rect.cx, o.rect.cz, 0);
+    this.rebuild(this.overview, 16384, 224, o.rect.cx, o.rect.cz, 0);
     const m = this.battlefield.imagery[1];
-    this.rebuild(this.midfield, 4096, 128, m.rect.cx, m.rect.cz, 1);
+    this.rebuild(this.midfield, 4096, 160, m.rect.cx, m.rect.cz, 1);
     const d = this.battlefield.imagery[2];
-    this.rebuild(this.detail, 1024, 96, d.rect.cx, d.rect.cz, 2);
+    this.rebuild(this.detail, 1024, 128, d.rect.cx, d.rect.cz, 2);
   }
 
   /** Drop GPU resources so a new battlefield can replace this one. */

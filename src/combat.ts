@@ -439,7 +439,7 @@ class Particles {
   private base: Float32Array;
   private cursor = 0;
 
-  constructor(capacity = 900) {
+  constructor(capacity = 1600) {
     this.capacity = capacity;
     this.positions = new Float32Array(capacity * 3);
     this.colors = new Float32Array(capacity * 4);
@@ -463,13 +463,14 @@ class Particles {
     context.fillRect(0, 0, 32, 32);
     const map = new THREE.CanvasTexture(canvas);
     const mat = new THREE.PointsMaterial({
-      size: 0.9,
+      size: 1.35,
       map,
       vertexColors: true,
       transparent: true,
-      opacity: 0.75,
+      opacity: 0.88,
       depthWrite: false,
       sizeAttenuation: true,
+      blending: THREE.AdditiveBlending,
     });
     this.points = new THREE.Points(geo, mat);
     this.points.frustumCulled = false;
@@ -711,36 +712,65 @@ export class CombatSystem {
 
   /** Short airframe flecks, with a brief puff for structural damage. */
   burst(point: THREE.Vector3, big: boolean): void {
-    const count = big ? 7 : 3;
+    const count = big ? 18 : 5;
     for (let i = 0; i < count; i++) {
       const v = new THREE.Vector3(
-        (Math.random() - 0.5) * 10,
-        Math.random() * 5,
-        (Math.random() - 0.5) * 10,
+        (Math.random() - 0.5) * (big ? 18 : 10),
+        Math.random() * (big ? 9 : 5),
+        (Math.random() - 0.5) * (big ? 18 : 10),
       );
-      this.particles.spawn(point, v, 0.08 + Math.random() * 0.14, SPARK);
+      this.particles.spawn(point, v, 0.12 + Math.random() * 0.22, SPARK);
     }
     if (big) {
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < 10; i++) {
+        this.particles.spawn(
+          point.clone().add(new THREE.Vector3((Math.random() - 0.5) * 2, Math.random(), (Math.random() - 0.5) * 2)),
+          new THREE.Vector3((Math.random() - 0.5) * 5, 3 + Math.random() * 6, (Math.random() - 0.5) * 5),
+          0.55 + Math.random() * 0.7,
+          i % 2 === 0 ? SMOKE : FIRE,
+        );
+      }
+      for (let i = 0; i < 6; i++) {
         this.particles.spawn(
           point,
-          new THREE.Vector3((Math.random() - 0.5) * 4, 2 + Math.random() * 4, (Math.random() - 0.5) * 4),
-          0.35 + Math.random() * 0.35,
-          SMOKE,
+          new THREE.Vector3((Math.random() - 0.5) * 3, 1 + Math.random() * 3, (Math.random() - 0.5) * 3),
+          0.25 + Math.random() * 0.2,
+          FIRE,
         );
       }
     }
   }
 
-  /** A trail of smoke behind a burning aircraft. */
-  smoke(point: THREE.Vector3, velocity: THREE.Vector3): void {
-    this.particles.spawn(point, velocity.clone().multiplyScalar(0.2), 1.6, SMOKE);
+  /** Dense fire + smoke column — Bevy emit_damage_smoke spirit. */
+  smoke(point: THREE.Vector3, velocity: THREE.Vector3, intense = false): void {
+    const lift = intense ? 2.8 : 1.5;
+    const life = intense ? 2.4 : 1.6;
     this.particles.spawn(
-      point.clone().add(new THREE.Vector3((Math.random() - 0.5) * 1.2, 0.4, (Math.random() - 0.5) * 1.2)),
-      velocity.clone().multiplyScalar(0.12).add(new THREE.Vector3(0, 1.5, 0)),
-      1.1,
+      point,
+      velocity.clone().multiplyScalar(0.18).add(new THREE.Vector3(0, lift * 0.35, 0)),
+      life,
+      SMOKE,
+    );
+    this.particles.spawn(
+      point.clone().add(new THREE.Vector3((Math.random() - 0.5) * 1.4, 0.35, (Math.random() - 0.5) * 1.4)),
+      velocity.clone().multiplyScalar(0.1).add(new THREE.Vector3(0, lift, 0)),
+      life * 0.75,
       FIRE,
     );
+    if (intense) {
+      this.particles.spawn(
+        point.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.8, 0.2, (Math.random() - 0.5) * 0.8)),
+        new THREE.Vector3((Math.random() - 0.5) * 2, lift * 1.2, (Math.random() - 0.5) * 2),
+        0.55 + Math.random() * 0.35,
+        FIRE,
+      );
+      this.particles.spawn(
+        point,
+        velocity.clone().multiplyScalar(0.08).add(new THREE.Vector3(0, lift * 0.55, 0)),
+        life * 1.15,
+        SMOKE,
+      );
+    }
   }
 
   clear(): void {

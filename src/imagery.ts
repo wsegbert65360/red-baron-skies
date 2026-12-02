@@ -87,6 +87,7 @@ export class ImageryLayer {
       texture.wrapT = THREE.ClampToEdgeWrapping;
       texture.minFilter = THREE.LinearMipmapLinearFilter;
       texture.magFilter = THREE.LinearFilter;
+      texture.anisotropy = 8;
       texture.generateMipmaps = true;
       texture.needsUpdate = true;
       const old = this.texture;
