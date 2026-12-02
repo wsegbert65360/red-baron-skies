@@ -141,9 +141,10 @@ export class Battlefield {
     let bestScore = Infinity;
     for (const [cx, cz] of candidates) {
       const heights: number[] = [];
-      for (let i = -3; i <= 3; i++) {
-        for (let j = -3; j <= 3; j++) {
-          heights.push(this.elevation.heightAt(cx + i * 130, cz + j * 130));
+      // Denser apron probe (~65 m) so strip pick tracks finer 3DEP samples.
+      for (let i = -4; i <= 4; i++) {
+        for (let j = -4; j <= 4; j++) {
+          heights.push(this.elevation.heightAt(cx + i * 65, cz + j * 65));
         }
       }
       const mean = heights.reduce((a, b) => a + b, 0) / heights.length;
@@ -261,9 +262,10 @@ export class TerrainRenderer {
     } else {
       const start = battlefield.startPosition();
       for (const layer of battlefield.imagery) layer.setCentre(start.x, start.z);
+      // Mesh density tracks denser 3DEP samples (~16 m / ~4 m) without shipping lidar.
       this.overview = this.buildMesh(16384, 224, 0, battlefield.imagery[0]);
-      this.midfield = this.buildMesh(4096, 160, 1, battlefield.imagery[1]);
-      this.detail = this.buildMesh(1024, 128, 2, battlefield.imagery[2]);
+      this.midfield = this.buildMesh(4096, 192, 1, battlefield.imagery[1]);
+      this.detail = this.buildMesh(1024, 192, 2, battlefield.imagery[2]);
       this.group.add(this.buildRunway());
       void this.primeImagery();
     }
@@ -632,9 +634,9 @@ export class TerrainRenderer {
     const o = this.battlefield.imagery[0];
     this.rebuild(this.overview, 16384, 224, o.rect.cx, o.rect.cz, 0);
     const m = this.battlefield.imagery[1];
-    this.rebuild(this.midfield, 4096, 160, m.rect.cx, m.rect.cz, 1);
+    this.rebuild(this.midfield, 4096, 192, m.rect.cx, m.rect.cz, 1);
     const d = this.battlefield.imagery[2];
-    this.rebuild(this.detail, 1024, 128, d.rect.cx, d.rect.cz, 2);
+    this.rebuild(this.detail, 1024, 192, d.rect.cx, d.rect.cz, 2);
   }
 
   /** Drop GPU resources so a new battlefield can replace this one. */

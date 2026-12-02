@@ -221,12 +221,14 @@ async function boot(): Promise<void> {
 
     try {
       const cell = spec.origin;
+      const gpsAlt = choice.source === 'gps' ? choice.gpsAltitude : null;
+      const gpsAltAcc = choice.source === 'gps' ? choice.gpsAltitudeAccuracy : null;
       const moved = Math.abs(cell.lat - world.origin.lat) > 1e-6
         || Math.abs(cell.lon - world.origin.lon) > 1e-6;
       if (moved) {
         ui.setLoading('Building battlefield…', 0.5);
         // Build the replacement first so a failed rebuild never leaves a disposed world.
-        const next = await buildWorld(cell.lat, cell.lon);
+        const next = await buildWorld(cell.lat, cell.lon, gpsAlt, gpsAltAcc);
         const previous = world;
         world = next;
         wireElevation(world);
@@ -238,6 +240,9 @@ async function boot(): Promise<void> {
           z: world.battlefield.runway.cz,
         });
         world.terrain.update(spawn);
+      } else if (gpsAlt != null) {
+        // Same cell: still apply vertical bias when a GPS altitude arrives.
+        world.elevation.setGpsAltitude(gpsAlt, gpsAltAcc);
       }
 
       // Freeze strip pose into the locked cell for the sortie duration.
@@ -382,15 +387,25 @@ async function boot(): Promise<void> {
         enableTilt: false,
         source: 'windsor',
         gpsAccuracy: null,
+        gpsAltitude: null,
+        gpsAltitudeAccuracy: null,
         settings: ui.getSettings(),
       });
     },
   };
 }
 
-async function buildWorld(lat: number, lon: number): Promise<World> {
+async function buildWorld(
+  lat: number,
+  lon: number,
+  gpsAltitude: number | null = null,
+  gpsAltitudeAccuracy: number | null = null,
+): Promise<World> {
   const origin = new GeoOrigin(lat, lon);
   const elevation = new ElevationField(origin);
+  if (!origin.isWindsor && gpsAltitude != null) {
+    elevation.setGpsAltitude(gpsAltitude, gpsAltitudeAccuracy);
+  }
   await elevation.loadWindsor();
   const battlefield = new Battlefield(origin, elevation);
   const terrain = new TerrainRenderer(battlefield);

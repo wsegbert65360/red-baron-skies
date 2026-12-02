@@ -9,14 +9,18 @@ export interface ElevationLevel {
   n: number;
 }
 
-// Three nested LODs toward Bevy ground density: 16 km overview, 4 km midfield,
-// 1 km detail. Finer n on mid/detail (~21 m / ~5.3 m) vs prior ~32 / ~8 m.
-// Still USGS 3DEP — keep tile sizes modest for browser + Freebuff budgets.
+// Nested LODs toward Bevy lidar feel on free USGS 3DEP (streamed — not Freebuff).
+// Overview ~102 m, mid ~16 m, detail ~4 m, near-field ~2 m (strip / under aircraft).
+// #16 data-saver / #17 session soft-cap still gate finer levels.
 export const ELEVATION_LEVELS: ElevationLevel[] = [
-  { size: 16384, n: 129 },
-  { size: 4096, n: 193 },
-  { size: 1024, n: 193 },
+  { size: 16384, n: 161 },
+  { size: 4096, n: 257 },
+  { size: 1024, n: 257 },
+  { size: 512, n: 257 },
 ];
+
+/** Highest elevation LOD index (near-field ~2 m). */
+export const ELEV_MAX_LEVEL = ELEVATION_LEVELS.length - 1;
 
 interface Block {
   level: number;
@@ -40,6 +44,9 @@ type WindsorGrid = (typeof WINDSOR_LAYERS)[number] & { heights: DataView };
 
 const DEP_URL = 'https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer/exportImage';
 
+/** Cache namespace bump when grid sizes change so stale rasters are not reused. */
+const DEP_CACHE_VER = 'dep3';
+
 export class ElevationField {
   readonly origin: GeoOrigin;
   readonly levels: ElevationLevel[];
@@ -53,18 +60,48 @@ export class ElevationField {
   private active = 0;
   private maxConcurrent = 2;
   /** Highest DEM LOD that may enqueue (quality / data-saver). */
-  private maxLevel = 2;
+  private maxLevel = ELEV_MAX_LEVEL;
   // 3DEP throttles bursts and its CORS headers come and go, so a failing run
   // backs off instead of hammering the endpoint.
   private backoff = new Backoff();
   private retryTimer = 0;
   /** Pause finer DEM fetches when the soft session budget is hit. */
   private budgetHoldUntil = 0;
+  /**
+   * Soft absolute vertical bias (metres) from device GPS altitude vs DEM.
+   * Applied uniformly so relative hills stay 3DEP-shaped.
+   */
+  private gpsBias = 0;
+  private gpsBiasTarget = 0;
+  private gpsAltitude: number | null = null;
+  private gpsAltitudeAccuracy: number | null = null;
+  private gpsBiasSolved = false;
 
   /** Cap concurrent 3DEP fetches and which LODs may stream. */
   setFetchBudget(opts: { maxLevel: number; maxConcurrent: number }): void {
-    this.maxLevel = Math.max(0, Math.min(2, Math.floor(opts.maxLevel)));
+    this.maxLevel = Math.max(0, Math.min(ELEV_MAX_LEVEL, Math.floor(opts.maxLevel)));
     this.maxConcurrent = Math.max(1, Math.min(3, Math.floor(opts.maxConcurrent)));
+  }
+
+  /**
+   * Seed procedural fallback and schedule a soft GPS→DEM altitude blend.
+   * Device altitude is often ellipsoid; 3DEP is orthometric — we only bias
+   * when accuracy is usable, and never warp relative relief.
+   */
+  setGpsAltitude(altitude: number | null, accuracy: number | null = null): void {
+    if (altitude == null || !Number.isFinite(altitude)) {
+      this.gpsAltitude = null;
+      this.gpsAltitudeAccuracy = null;
+      return;
+    }
+    // Reject absurd phone readings (ocean trench / stratosphere).
+    if (altitude < -400 || altitude > 9000) return;
+    this.gpsAltitude = altitude;
+    this.gpsAltitudeAccuracy = accuracy != null && Number.isFinite(accuracy) ? Math.max(1, accuracy) : null;
+    // Before DEM arrives, prairie fallback sits near the reported altitude.
+    this.baseHeight = altitude;
+    this.gpsBiasSolved = false;
+    this.solveGpsBias();
   }
 
   constructor(origin: GeoOrigin, levels = ELEVATION_LEVELS) {
@@ -134,10 +171,24 @@ export class ElevationField {
     const l0 = this.levels[0];
     this.enqueue(this.blockFor(0, Math.floor(x / l0.size), Math.floor(z / l0.size)), front);
 
-    // Midfield and detail: a 2x2 union centred on the point so the terrain
+    // Mid / detail / near-field: 2×2 union centred on the point so the terrain
     // mesh does not run off the edge of its height data.
-    for (const level of [1, 2]) {
+    for (let level = 1; level < this.levels.length; level++) {
       if (level > this.maxLevel) continue;
+      // Near-field (~2 m) only when close to the focus — Bevy lidar spirit.
+      if (level >= 3) {
+        const { size } = this.levels[level];
+        // Keep a modest footprint: one block ring around the point.
+        const half = size;
+        const ix0 = Math.floor((x - half) / size);
+        const iz0 = Math.floor((z - half) / size);
+        for (let dz = 0; dz < 2; dz++) {
+          for (let dx = 0; dx < 2; dx++) {
+            this.enqueue(this.blockFor(level, ix0 + dx, iz0 + dz), front);
+          }
+        }
+        continue;
+      }
       const { size } = this.levels[level];
       const ix = Math.floor((x - size / 2) / size);
       const iz = Math.floor((z - size / 2) / size);
@@ -188,7 +239,7 @@ export class ElevationField {
   }
 
   private async loadBlock(block: Block): Promise<void> {
-    const key = `dep:${this.origin.lat}:${this.origin.lon}:${block.level}:${block.ix}:${block.iz}`;
+    const key = `${DEP_CACHE_VER}:${this.origin.lat}:${this.origin.lon}:${block.level}:${block.ix}:${block.iz}:n${block.n}`;
     try {
       const cached = await cacheGet(key);
       if (cached) {
@@ -255,6 +306,7 @@ export class ElevationField {
         block.data = null;
         return false;
       }
+      this.solveGpsBias();
       this.onUpdate?.();
       return true;
     } catch {
@@ -263,8 +315,46 @@ export class ElevationField {
     }
   }
 
-  /** Bilinear sample of the finest loaded block, blended to coarser edges. */
-  heightAt(x: number, z: number): number {
+  /**
+   * Once any DEM covers the origin, soft-blend device GPS altitude into a
+   * uniform bias. Weight falls with altitudeAccuracy; horizontal accuracy is
+   * not used here (cell already locked).
+   */
+  private solveGpsBias(): void {
+    if (this.gpsBiasSolved || this.gpsAltitude == null || this.origin.isWindsor) return;
+    const dem = this.rawHeightAt(0, 0);
+    if (!Number.isFinite(dem)) return;
+    // Need a real DEM sample, not pure procedural fallback.
+    let hasDem = false;
+    for (let level = 0; level < this.levels.length; level++) {
+      const block = this.blockAt(level, 0, 0);
+      if (block?.data) {
+        hasDem = true;
+        break;
+      }
+    }
+    if (!hasDem) return;
+    const delta = this.gpsAltitude - dem;
+    const acc = this.gpsAltitudeAccuracy ?? 80;
+    // Trust GPS vertical only when accuracy is decent; still clamp residual.
+    const trust = clamp01(1 - (acc - 8) / 72);
+    const capped = Math.max(-45, Math.min(45, delta));
+    this.gpsBiasTarget = capped * trust * 0.55;
+    this.gpsBiasSolved = true;
+  }
+
+  /** Ease GPS bias toward the solved target (smooth across DEM arrivals). */
+  private tickGpsBias(): number {
+    if (Math.abs(this.gpsBias - this.gpsBiasTarget) < 0.05) {
+      this.gpsBias = this.gpsBiasTarget;
+      return this.gpsBias;
+    }
+    this.gpsBias += (this.gpsBiasTarget - this.gpsBias) * 0.18;
+    return this.gpsBias;
+  }
+
+  /** DEM sample without GPS bias (for bias solve + diagnostics). */
+  private rawHeightAt(x: number, z: number): number {
     const withinRegion = this.windsorGrids[0]?.name === 'region' && Math.max(Math.abs(x), Math.abs(z)) < 30500;
     let h = withinRegion ? 0 : this.fallbackHeight(x, z);
     if (this.origin.isWindsor) {
@@ -297,10 +387,19 @@ export class ElevationField {
       const sample = this.sampleBlock(block, x, z);
       if (!Number.isFinite(sample)) continue;
       const edge = this.edgeDistance(block, x, z);
-      const blend = smoothstep(0, block.size * 0.07, edge);
+      // Slightly wider blend on near-field so ~2 m tiles feather into detail.
+      const margin = block.level >= 3 ? block.size * 0.12 : block.size * 0.07;
+      const blend = smoothstep(0, margin, edge);
       h = h * (1 - blend) + sample * blend;
     }
     return h;
+  }
+
+  /** Bilinear/triangle sample of the finest loaded block, blended to coarser edges. */
+  heightAt(x: number, z: number): number {
+    const h = this.rawHeightAt(x, z);
+    if (this.origin.isWindsor) return h;
+    return h + this.tickGpsBias();
   }
 
   private blockAt(level: number, x: number, z: number): Block | null {
@@ -310,6 +409,10 @@ export class ElevationField {
     return this.blocks.get(this.key(level, ix, iz)) ?? null;
   }
 
+  /**
+   * Bevy-style two-triangle split (same as windsor Grid::height) so GPS meshes
+   * and physics share the same facet language as native lidar grids.
+   */
   private sampleBlock(block: Block, x: number, z: number): number {
     const data = block.data;
     if (!data) return NaN;
@@ -319,19 +422,16 @@ export class ElevationField {
     const v = clamp01((z - minZ) / block.size);
     const gx = u * (block.n - 1);
     const gz = v * (block.n - 1);
-    const x0 = Math.floor(gx);
-    const z0 = Math.floor(gz);
-    const x1 = Math.min(block.n - 1, x0 + 1);
-    const z1 = Math.min(block.n - 1, z0 + 1);
+    const x0 = Math.min(Math.floor(gx), block.n - 2);
+    const z0 = Math.min(Math.floor(gz), block.n - 2);
     const fx = gx - x0;
     const fz = gz - z0;
-    const a = data[z0 * block.n + x0];
-    const b = data[z0 * block.n + x1];
-    const c = data[z1 * block.n + x0];
-    const d = data[z1 * block.n + x1];
-    const top = a + (b - a) * fx;
-    const bottom = c + (d - c) * fx;
-    return top + (bottom - top) * fz;
+    const nw = data[z0 * block.n + x0];
+    const ne = data[z0 * block.n + x0 + 1];
+    const sw = data[(z0 + 1) * block.n + x0];
+    const se = data[(z0 + 1) * block.n + x0 + 1];
+    if (fx + fz <= 1) return nw + (ne - nw) * fx + (sw - nw) * fz;
+    return se + (sw - se) * (1 - fx) + (ne - se) * (1 - fz);
   }
 
   private edgeDistance(block: Block, x: number, z: number): number {

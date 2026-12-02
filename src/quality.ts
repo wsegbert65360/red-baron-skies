@@ -16,7 +16,7 @@ export interface GraphicsBudget {
   imageryScale: number;
   /** Highest imagery layer index allowed (inclusive). */
   maxImageryLevel: number;
-  /** Highest DEM LOD level allowed (inclusive). */
+  /** Highest DEM LOD level allowed (inclusive; 3 = ~2 m near-field). */
   maxElevLevel: number;
   elevConcurrent: number;
   /** Keep finest terrain / stream-detail mesh active. */
@@ -31,7 +31,8 @@ const HIGH: GraphicsBudget = {
   anisotropy: 8,
   imageryScale: 1,
   maxImageryLevel: 2,
-  maxElevLevel: 2,
+  // Near-field ~2 m 3DEP LOD (toward Bevy lidar); still streamed, not Freebuff.
+  maxElevLevel: 3,
   elevConcurrent: 2,
   detailTerrain: true,
 };
