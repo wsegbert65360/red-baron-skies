@@ -155,18 +155,22 @@ export class LocalLoop {
     if (!frame || frame.cellId !== this.cellId) return;
     if (frame.kind === 'hello' && frame.id !== this.id) {
       if (frame.protocol !== NET_PROTOCOL) return;
+      // Only ACK the first sighting. Replying to every hello caused an
+      // infinite A↔B hello storm that starved the game loop / FIGHT ON path.
+      const prior = this.peers.get(frame.id);
+      const isNew = !prior;
       this.peers.set(frame.id, {
         id: frame.id,
         name: frame.name,
-        pose: quantizePose({
+        pose: prior?.pose ?? quantizePose({
           x: 0, y: 80, z: 0, yaw: 0, pitch: 0, roll: 0, vx: 0, vy: 0, vz: 0,
         }),
-        fire: false,
-        health: 1,
-        spawnGuard: 8,
-        livery: frame.livery,
+        fire: prior?.fire ?? false,
+        health: prior?.health ?? 1,
+        spawnGuard: prior?.spawnGuard ?? 8,
+        livery: frame.livery || prior?.livery,
       });
-      // Reply so the new tab sees us.
+      if (!isNew) return;
       this.broadcast({
         kind: 'hello',
         protocol: NET_PROTOCOL,
