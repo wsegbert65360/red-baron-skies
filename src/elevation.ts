@@ -2,6 +2,7 @@ import { cacheGet, cachePut } from './cache';
 import { decodeTiff } from './tiff';
 import { Backoff } from './retry';
 import type { GeoOrigin } from './geo';
+import { allowNetworkFetch, proxiedTileUrl, recordSessionBytes } from './tile-budget';
 
 export interface ElevationLevel {
   size: number;
@@ -57,6 +58,8 @@ export class ElevationField {
   // backs off instead of hammering the endpoint.
   private backoff = new Backoff();
   private retryTimer = 0;
+  /** Pause finer DEM fetches when the soft session budget is hit. */
+  private budgetHoldUntil = 0;
 
   /** Cap concurrent 3DEP fetches and which LODs may stream. */
   setFetchBudget(opts: { maxLevel: number; maxConcurrent: number }): void {
@@ -193,10 +196,22 @@ export class ElevationField {
         else this.backoff.fail();
         return;
       }
+      // Soft session cap: overview DEM stays available; finer LODs defer.
+      const estimate = block.n * block.n * 2 + 4096;
+      if (!allowNetworkFetch(block.level, estimate)) {
+        this.budgetHoldUntil = performance.now() + 12_000;
+        this.scheduleRetry();
+        return;
+      }
+      if (block.level > 0 && performance.now() < this.budgetHoldUntil) {
+        this.scheduleRetry();
+        return;
+      }
       const b = this.origin.mercatorBounds(block.cx, block.cz, block.size);
-      const url = `${DEP_URL}?bbox=${b.minX},${b.minY},${b.maxX},${b.maxY}` +
+      const raw = `${DEP_URL}?bbox=${b.minX},${b.minY},${b.maxX},${b.maxY}` +
         `&bboxSR=3857&imageSR=3857&size=${block.n},${block.n}` +
         `&format=tiff&pixelType=U16&interpolation=RSP_BilinearInterpolation&f=image`;
+      const url = proxiedTileUrl(raw);
       const controller = new AbortController();
       const timer = window.setTimeout(() => controller.abort(), 22000);
       const response = await fetch(url, { signal: controller.signal, mode: 'cors' });
@@ -206,6 +221,7 @@ export class ElevationField {
       if (!type.includes('tiff') && !type.includes('image')) throw new Error('3DEP returned no raster');
       const buffer = await response.arrayBuffer();
       if (buffer.byteLength < 200) throw new Error('3DEP raster too small');
+      recordSessionBytes(buffer.byteLength);
       await cachePut(key, buffer);
       if (this.applyBlock(block, buffer)) this.backoff.reset();
       else this.backoff.fail();

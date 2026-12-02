@@ -10,6 +10,7 @@ import {
 } from './settings';
 import type { QualityMode } from './quality';
 import type { BattlefieldSpec } from './battlefield-spec';
+import { MAP_ATTRIBUTION } from './tile-budget';
 
 export type Mode = 'sortie' | 'takeoff' | 'landing' | 'shared';
 
@@ -227,6 +228,7 @@ export class UI {
         </div>
         <p class="pad-note" id="menu-pad-status">Xbox controller: press any button to connect</p>
         <p class="note">Start at Windsor, enter coordinates, or tap Use GPS (consent first).<br/>Xbox: left stick fly · right stick look · RT fire · A/LT throttle · LB/RB rudder<br/>Keyboard: W/↑ nose down · S/↓ climb · Shift/Ctrl throttle · Space fire<br/>On iPhone, hold the phone comfortably and allow motion when prompted. Tap LEVEL to recalibrate.</p>
+        <p class="map-credit menu-credit">${MAP_ATTRIBUTION}</p>
       </div>
     `;
     this.root.appendChild(screen);
@@ -412,7 +414,8 @@ export class UI {
             </select>
           </div>
         </div>
-        <p class="note" style="margin-top:10px">Data saver shrinks NAIP/DEM tiles and skips finest LOD. Auto steps pixel ratio / shadows with FPS.</p>
+        <p class="note" style="margin-top:10px">Data saver shrinks NAIP/DEM tiles and skips finest LOD. Auto steps pixel ratio / shadows with FPS. Tile cache soft-caps ~96&nbsp;MiB (~40&nbsp;MiB with data saver); session bandwidth soft-caps finer LODs first.</p>
+        <p class="map-credit">${MAP_ATTRIBUTION}</p>
         <div class="btn-row">
           <button class="btn" type="button" data-set-action="done">Done</button>
           <button class="btn ghost" type="button" data-set-action="reset">Reset</button>
@@ -538,8 +541,8 @@ export class UI {
       <div class="stat"><div class="k">Origin</div><div class="v mono">${data.spec.origin.lat.toFixed(4)}, ${data.spec.origin.lon.toFixed(4)}</div></div>
     `;
     note.textContent = data.spec.source === 'gps' && data.spec.gpsAccuracy != null
-      ? `GPS ±${Math.round(data.spec.gpsAccuracy)} m · cell locks at takeoff · surroundings stream while you fly.`
-      : 'Cell locks at takeoff. Surroundings stream while you fly.';
+      ? `GPS ±${Math.round(data.spec.gpsAccuracy)} m · cell locks at takeoff · surroundings stream while you fly. ${MAP_ATTRIBUTION}.`
+      : `Cell locks at takeoff. Surroundings stream while you fly. ${MAP_ATTRIBUTION}.`;
     const go = this.briefing.querySelector('[data-brief="go"]') as HTMLButtonElement;
     const back = this.briefing.querySelector('[data-brief="back"]') as HTMLButtonElement;
     const goClone = go.cloneNode(true) as HTMLButtonElement;
@@ -696,6 +699,7 @@ export class UI {
       <div id="guidance" class="guidance hidden"></div>
       <div id="lead-cue" hidden aria-hidden="true"></div>
       <div id="crosshair"><span class="ring"></span><span class="dot"></span></div>
+      <div id="map-credit" class="map-credit hud-credit" aria-label="Map attribution">${MAP_ATTRIBUTION}</div>
       <div id="hint">Xbox: stick fly · RT fire · LS click / T next target · B unjam · RS click view · Menu pause</div>
       <div id="touch-controls">
         <button type="button" class="touch-btn" data-touch="throttle-up" aria-label="Throttle up">THR+</button>

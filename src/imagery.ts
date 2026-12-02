@@ -2,6 +2,12 @@ import * as THREE from 'three';
 import { cacheGetBlob, cachePut } from './cache';
 import { Backoff } from './retry';
 import type { GeoOrigin } from './geo';
+import {
+  allowNetworkFetch,
+  imageryGutterPixels,
+  proxiedTileUrl,
+  recordSessionBytes,
+} from './tile-budget';
 
 const NAIP_URL = 'https://imagery.nationalmap.gov/arcgis/rest/services/USGSNAIPImagery/ImageServer/exportImage';
 
@@ -75,15 +81,31 @@ export class ImageryLayer {
     if (this.disposed || this.loading || !this.allowFetch || !this.backoff.ready) return;
     const { cx, cz, size } = this.rect;
     const px = this.fetchPixels;
-    const key = `naip:${this.origin.lat}:${this.origin.lon}:${this.level}:${cx.toFixed(1)}:${cz.toFixed(1)}:${px}`;
+    const gutter = imageryGutterPixels(px);
+    const totalPx = px + gutter * 2;
+    const key = `naip:${this.origin.lat}:${this.origin.lon}:${this.level}:${cx.toFixed(1)}:${cz.toFixed(1)}:${px}:g${gutter}`;
     this.loading = true;
     try {
       let blob = await cacheGetBlob(key);
       if (!blob) {
-        const b = this.origin.mercatorBounds(cx, cz, size);
-        const url = `${NAIP_URL}?bbox=${b.minX},${b.minY},${b.maxX},${b.maxY}` +
-          `&bboxSR=3857&imageSR=3857&size=${px},${px}` +
+        // Soft session cap: keep overview; skip finer LODs when over budget.
+        if (!allowNetworkFetch(this.level, px * px * 0.35)) {
+          if (!this.retryTimer) {
+            this.retryTimer = window.setTimeout(() => {
+              this.retryTimer = 0;
+              void this.load();
+            }, 12_000);
+          }
+          return;
+        }
+        // Expand mercator bbox by the same gutter fraction as Bevy aerial tiles
+        // so JPEG edge artefacts sit outside the mesh UV interior.
+        const expand = size * (gutter / px);
+        const b = this.origin.mercatorBounds(cx, cz, size + expand * 2);
+        const raw = `${NAIP_URL}?bbox=${b.minX},${b.minY},${b.maxX},${b.maxY}` +
+          `&bboxSR=3857&imageSR=3857&size=${totalPx},${totalPx}` +
           `&format=jpg&interpolation=RSP_BilinearInterpolation&f=image`;
+        const url = proxiedTileUrl(raw);
         const controller = new AbortController();
         const timer = window.setTimeout(() => controller.abort(), 22000);
         const response = await fetch(url, { signal: controller.signal, mode: 'cors' });
@@ -93,6 +115,7 @@ export class ImageryLayer {
         if (!type.includes('image')) throw new Error('NAIP returned no image');
         blob = await response.blob();
         if (blob.size < 1200) throw new Error('NAIP image too small');
+        recordSessionBytes(blob.size);
         await cachePut(key, blob);
       }
       const bitmap = await createImageBitmap(blob);
@@ -109,6 +132,11 @@ export class ImageryLayer {
       texture.minFilter = THREE.LinearMipmapLinearFilter;
       texture.magFilter = THREE.LinearFilter;
       texture.anisotropy = this.anisotropy;
+      // Crop gutter so mesh UVs 0…1 map to the interior footprint.
+      const u = gutter / totalPx;
+      const s = px / totalPx;
+      texture.offset.set(u, u);
+      texture.repeat.set(s, s);
       texture.generateMipmaps = true;
       texture.needsUpdate = true;
       const old = this.texture;

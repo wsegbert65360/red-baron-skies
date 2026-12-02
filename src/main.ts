@@ -12,6 +12,7 @@ import { enterFlightOrientation, leaveFlightOrientation } from './orientation';
 import { detectInAppBrowser, probeWebGL, showBootFailure, tryOpenInSafari } from './browser';
 import { buildBattlefieldSpec, type BattlefieldSpec } from './battlefield-spec';
 import { loadSettings } from './settings';
+import { configureTileBudget } from './tile-budget';
 
 // Windsor, Missouri — the native game's battlefield / safe default.
 
@@ -75,6 +76,7 @@ async function boot(): Promise<void> {
   input.attach(canvas);
   const audio = new AudioEngine();
   const bootSettings = loadSettings();
+  configureTileBudget({ dataSaver: bootSettings.dataSaver });
   input.applySettings({ invertY: bootSettings.invertY, sensitivity: bootSettings.sensitivity });
   audio.setMasterVolume(bootSettings.volume);
   audio.setVibration(bootSettings.vibration);
@@ -87,6 +89,7 @@ async function boot(): Promise<void> {
   wireElevation(world);
 
   ui.onSettings((settings) => {
+    configureTileBudget({ dataSaver: settings.dataSaver });
     input.applySettings({ invertY: settings.invertY, sensitivity: settings.sensitivity });
     audio.setMasterVolume(settings.volume);
     audio.setVibration(settings.vibration);

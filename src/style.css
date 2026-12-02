@@ -372,6 +372,15 @@ h1.title em { color: var(--red-bright); font-style: normal; }
 .mode-card h3 { margin: 0 0 4px; font-size: 15px; font-weight: 400; letter-spacing: 0.06em; text-transform: uppercase; }
 .mode-card p { margin: 0; font-size: 12px; color: var(--paper-dim); line-height: 1.45; }
 .note { font-size: 11px; color: var(--hud-dim); line-height: 1.55; margin-top: 16px; }
+.map-credit {
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  color: var(--hud-dim);
+  line-height: 1.4;
+  margin-top: 10px;
+  opacity: 0.85;
+}
+.map-credit.menu-credit { margin-top: 12px; text-align: center; }
 
 /* ---------- HUD ---------- */
 #hud { position: absolute; inset: 0; pointer-events: none; display: none; }
@@ -404,6 +413,21 @@ h1.title em { color: var(--red-bright); font-style: normal; }
 .hud-bar { width: 120px; height: 4px; background: rgba(0,0,0,0.5); margin-top: 4px; border: 1px solid rgba(242,230,201,0.25); }
 .hud-bar span { display: block; height: 100%; background: var(--hud); transition: width 0.15s linear; }
 .hud-bar.red span { background: var(--red-bright); }
+.hud-credit {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  transform: translateX(-50%);
+  margin: 0;
+  max-width: min(92vw, 520px);
+  text-align: center;
+  pointer-events: none;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  color: rgba(242, 230, 201, 0.62);
+}
 
 #crosshair {
   position: absolute; left: 50%; top: 50%; width: 32px; height: 32px;
@@ -625,6 +649,7 @@ h1.title em { color: var(--red-bright); font-style: normal; }
   #hud .hud-tr { top: max(10px, env(safe-area-inset-top)); right: max(10px, env(safe-area-inset-right)); }
   #hud .hud-bl { bottom: calc(max(12px, env(safe-area-inset-bottom)) + 122px); left: max(10px, env(safe-area-inset-left)); }
   #hud .hud-br { bottom: calc(max(12px, env(safe-area-inset-bottom)) + 191px); right: max(10px, env(safe-area-inset-right)); }
+  #hud .hud-credit { bottom: calc(max(8px, env(safe-area-inset-bottom)) + 210px); font-size: 8px; max-width: 70vw; }
   #hud .hud-label { letter-spacing: 0.08em; }
   #hud .hud-value { font-size: 15px; }
   #hud .hud-bar { width: 60px; }
@@ -641,6 +666,7 @@ h1.title em { color: var(--red-bright); font-style: normal; }
     bottom: var(--control-bottom);
   }
   #hud .hud-br { bottom: calc(max(12px, env(safe-area-inset-bottom)) + 86px); }
+  #hud .hud-credit { bottom: calc(max(6px, env(safe-area-inset-bottom)) + 96px); }
 }
 
 /* ---------- Debrief ---------- */
