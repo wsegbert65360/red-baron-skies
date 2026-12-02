@@ -571,10 +571,14 @@ export class UI {
       <div class="stat"><div class="k">Difficulty</div><div class="v">${data.difficulty}</div></div>
       <div class="stat"><div class="k">Pilots</div><div class="v">${data.pilotsLabel}</div></div>
       <div class="stat"><div class="k">Origin</div><div class="v mono">${data.spec.origin.lat.toFixed(4)}, ${data.spec.origin.lon.toFixed(4)}</div></div>
+      <div class="stat"><div class="k">Tiles</div><div class="v mono">tm${data.spec.tileManifestVersion} · ${data.spec.stripRule} strip</div></div>
     `;
+    const sharedNote = data.spec.mode === 'shared'
+      ? 'Shared strip + tile manifest so hills align across clients. LOD0 height required before takeoff. '
+      : '';
     note.textContent = data.spec.source === 'gps' && data.spec.gpsAccuracy != null
-      ? `GPS ±${Math.round(data.spec.gpsAccuracy)} m · denser USGS 3DEP height (~2 m near strip) · cell locks at takeoff. ${MAP_ATTRIBUTION}.`
-      : `Cell locks at takeoff. Surroundings stream while you fly. ${MAP_ATTRIBUTION}.`;
+      ? `${sharedNote}GPS ±${Math.round(data.spec.gpsAccuracy)} m · denser USGS 3DEP height (~2 m near strip) · cell locks at takeoff. ${MAP_ATTRIBUTION}.`
+      : `${sharedNote}Cell locks at takeoff. Surroundings stream while you fly. ${MAP_ATTRIBUTION}.`;
     const go = this.briefing.querySelector('[data-brief="go"]') as HTMLButtonElement;
     const back = this.briefing.querySelector('[data-brief="back"]') as HTMLButtonElement;
     const goClone = go.cloneNode(true) as HTMLButtonElement;

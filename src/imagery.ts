@@ -8,6 +8,7 @@ import {
   proxiedTileUrl,
   recordSessionBytes,
 } from './tile-budget';
+import { tileCachePrefixForOrigin } from './tile-manifest';
 
 const NAIP_URL = 'https://imagery.nationalmap.gov/arcgis/rest/services/USGSNAIPImagery/ImageServer/exportImage';
 
@@ -40,6 +41,8 @@ export class ImageryLayer {
   private fetchPixels: number;
   private allowFetch = true;
   private anisotropy = 8;
+  /** Versioned per-cell IndexedDB prefix (tm{ver}:cellId). */
+  private readonly cachePrefix: string;
 
   constructor(origin: GeoOrigin, level: number, size: number, pixels: number) {
     this.origin = origin;
@@ -50,6 +53,7 @@ export class ImageryLayer {
     this.rect = { cx: 0, cz: 0, size };
     this.fallback = proceduralTexture(level * 31 + 7);
     this.texture = this.fallback;
+    this.cachePrefix = tileCachePrefixForOrigin(origin.lat, origin.lon);
   }
 
   /**
@@ -83,7 +87,7 @@ export class ImageryLayer {
     const px = this.fetchPixels;
     const gutter = imageryGutterPixels(px);
     const totalPx = px + gutter * 2;
-    const key = `naip:${this.origin.lat}:${this.origin.lon}:${this.level}:${cx.toFixed(1)}:${cz.toFixed(1)}:${px}:g${gutter}`;
+    const key = `${this.cachePrefix}:naip:${this.level}:${cx.toFixed(1)}:${cz.toFixed(1)}:${px}:g${gutter}`;
     this.loading = true;
     try {
       let blob = await cacheGetBlob(key);

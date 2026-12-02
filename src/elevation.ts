@@ -3,6 +3,7 @@ import { decodeTiff } from './tiff';
 import { Backoff } from './retry';
 import type { GeoOrigin } from './geo';
 import { allowNetworkFetch, proxiedTileUrl, recordSessionBytes } from './tile-budget';
+import { tileCachePrefixForOrigin } from './tile-manifest';
 
 export interface ElevationLevel {
   size: number;
@@ -70,12 +71,16 @@ export class ElevationField {
   /**
    * Soft absolute vertical bias (metres) from device GPS altitude vs DEM.
    * Applied uniformly so relative hills stay 3DEP-shaped.
+   * Disabled in shared cells so peers share absolute 3DEP heights.
    */
   private gpsBias = 0;
   private gpsBiasTarget = 0;
   private gpsAltitude: number | null = null;
   private gpsAltitudeAccuracy: number | null = null;
   private gpsBiasSolved = false;
+  private gpsBiasEnabled = true;
+  /** Versioned IndexedDB prefix: tm{ver}:cellId. */
+  private readonly cachePrefix: string;
 
   /** Cap concurrent 3DEP fetches and which LODs may stream. */
   setFetchBudget(opts: { maxLevel: number; maxConcurrent: number }): void {
@@ -87,6 +92,7 @@ export class ElevationField {
    * Seed procedural fallback and schedule a soft GPS→DEM altitude blend.
    * Device altitude is often ellipsoid; 3DEP is orthometric — we only bias
    * when accuracy is usable, and never warp relative relief.
+   * Shared cells should call `setGpsBiasEnabled(false)` so peers converge.
    */
   setGpsAltitude(altitude: number | null, accuracy: number | null = null): void {
     if (altitude == null || !Number.isFinite(altitude)) {
@@ -104,9 +110,57 @@ export class ElevationField {
     this.solveGpsBias();
   }
 
+  /** Shared cells: stick to 3DEP absolute heights (no per-device bias). */
+  setGpsBiasEnabled(enabled: boolean): void {
+    this.gpsBiasEnabled = enabled;
+    if (!enabled) {
+      this.gpsBias = 0;
+      this.gpsBiasTarget = 0;
+      this.gpsBiasSolved = true;
+    } else {
+      this.gpsBiasSolved = false;
+      this.solveGpsBias();
+    }
+  }
+
   constructor(origin: GeoOrigin, levels = ELEVATION_LEVELS) {
     this.origin = origin;
     this.levels = levels;
+    this.cachePrefix = tileCachePrefixForOrigin(origin.lat, origin.lon);
+  }
+
+  /** True when overview DEM covers (x,z), or Windsor grids are loaded. */
+  hasLod0(x = 0, z = 0): boolean {
+    if (this.origin.isWindsor) return this.windsorGrids.length > 0;
+    const block = this.blockAt(0, x, z);
+    return !!(block?.data);
+  }
+
+  /**
+   * Prefetch + wait for elev LOD0. Returns false if the overview never lands
+   * (CORS / throttle / offline) — callers should block the sortie.
+   */
+  async waitLod0(
+    x = 0,
+    z = 0,
+    timeoutMs = 12_000,
+    strip?: { x: number; z: number },
+  ): Promise<boolean> {
+    if (this.origin.isWindsor) {
+      await this.loadWindsor();
+      return this.hasLod0(x, z);
+    }
+    this.ensureAround(x, z, strip);
+    const start = performance.now();
+    while (performance.now() - start < timeoutMs) {
+      if (this.hasLod0(x, z)) return true;
+      await new Promise<void>((resolve) => {
+        window.setTimeout(resolve, 120);
+      });
+      // Re-kick the queue in case a backoff cleared.
+      this.ensureAround(x, z, strip);
+    }
+    return this.hasLod0(x, z);
   }
 
   async loadWindsor(): Promise<void> {
@@ -239,7 +293,8 @@ export class ElevationField {
   }
 
   private async loadBlock(block: Block): Promise<void> {
-    const key = `${DEP_CACHE_VER}:${this.origin.lat}:${this.origin.lon}:${block.level}:${block.ix}:${block.iz}:n${block.n}`;
+    // Versioned per cellId so peers share cache namespace + stale schema drops.
+    const key = `${this.cachePrefix}:${DEP_CACHE_VER}:${block.level}:${block.ix}:${block.iz}:n${block.n}`;
     try {
       const cached = await cacheGet(key);
       if (cached) {
@@ -321,7 +376,9 @@ export class ElevationField {
    * not used here (cell already locked).
    */
   private solveGpsBias(): void {
-    if (this.gpsBiasSolved || this.gpsAltitude == null || this.origin.isWindsor) return;
+    if (!this.gpsBiasEnabled || this.gpsBiasSolved || this.gpsAltitude == null || this.origin.isWindsor) {
+      return;
+    }
     const dem = this.rawHeightAt(0, 0);
     if (!Number.isFinite(dem)) return;
     // Need a real DEM sample, not pure procedural fallback.
