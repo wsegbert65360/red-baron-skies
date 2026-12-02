@@ -11,14 +11,72 @@ npm run build
 
 Confirm `dist/` is under **10 MiB** and **1000** files (`sites-deploy.json` → `assetsDirectory: ./dist`, `spa: true`).
 
-## Publish
+## Publish / redeploy
 
-1. **`sites_create`** — create the site; write the returned UUID into `freebuff-site.json` as `siteId`.
-2. **`sites_deploy`** — `manifestPath` = absolute path to `web/sites-deploy.json` (this folder).
-3. **`sites_set_published`** — `published: true`.
-4. **`sites_inspect` / `sites_list`** — copy the HTTPS URL; open in iPhone Safari for tilt.
+Site already live:
 
-No environment variables. Never store the Sites UUID in `.freebuff/project-id`.
+- Preview: https://red-baron-skies-h3dt33-preview.freebuff.site/
+- Production: https://red-baron-skies-h3dt33.freebuff.site/
+- `siteId`: see `freebuff-site.json`
+
+**Desktop redeploy is required** after this Shared-airspace build (remote Dr.I meshes + kill sync land in new JS).
+
+1. `npm run build` in `web/`
+2. Freebuff Desktop → **Red Baron Skies** → Chat mode
+3. `sites_deploy` with `manifestPath` = absolute path to `web/sites-deploy.json`, environment `production` (and `preview` if you use it)
+4. Hard-refresh the live URL; HTML should reference the new hashed `assets/index-*.js`
+
+No environment variables in Freebuff Sites. Never store the Sites UUID in `.freebuff/project-id`.
+
+## Shared multiplayer — how to test
+
+### A. LocalLoop (no relay) — two tabs, same browser
+
+1. Open production (or `npm run preview`) twice as tabs.
+2. Both: **Shared** → same place (Windsor or same GPS/pin) → Take off.
+3. You should see the other pilot as a full Dr.I (tan/olive/… livery), not a stub.
+4. Pose / guns / kills sync over `BroadcastChannel` (`cellId` must match).
+
+Local player stays **crimson** (`LIVERIES.player` / `red_player`).
+
+### B. Two browsers / two devices on Freebuff (needs free WS relay)
+
+Freebuff Sites is static SPA assets — no Durable Object binding in `sites-deploy.json` today. Cross-browser fights need a free companion relay:
+
+```bash
+cd web/server/cf-relay
+npm install
+npx wrangler login
+npx wrangler deploy
+# → wss://rbs-cell-relay.<account>.workers.dev
+```
+
+Both players open the **same** URL with the relay query (no rebuild needed):
+
+```text
+https://red-baron-skies-h3dt33.freebuff.site/?relay=wss://rbs-cell-relay.<account>.workers.dev
+```
+
+Then Shared → same cell → Take off. Details: `server/cf-relay/README.md`.
+
+Optional bake-in before Desktop redeploy:
+
+```bash
+set VITE_RELAY_URL=wss://rbs-cell-relay.<account>.workers.dev
+npm run build
+```
+
+### C. LAN Node relay
+
+```bash
+npm i ws
+npm run relay   # ws://127.0.0.1:8787
+# browsers: ?relay=ws://127.0.0.1:8787
+```
+
+### Freebuff hosting the relay later
+
+If Freebuff adds Durable Object / sticky WebSocket rooms on Sites workers, bind `CELL_ROOM` like `server/cf-relay/wrangler.toml` and route `Upgrade: websocket` from `sites-worker.js`. Until then: game on Freebuff, relay on Cloudflare Workers free.
 
 ## Local HTTPS fallback (iPhone)
 

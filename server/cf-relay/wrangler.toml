@@ -1,0 +1,16 @@
+# Cloudflare Workers free Durable Object cell relay.
+# Deploy: cd server/cf-relay && npx wrangler deploy
+# Then open Freebuff with ?relay=wss://<worker>.workers.dev
+# or build with VITE_RELAY_URL=wss://<worker>.workers.dev
+
+name = "rbs-cell-relay"
+main = "worker.js"
+compatibility_date = "2024-11-12"
+
+[[durable_objects.bindings]]
+name = "CELL_ROOM"
+class_name = "CellRoom"
+
+[[migrations]]
+tag = "v1"
+new_classes = ["CellRoom"]

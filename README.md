@@ -57,11 +57,13 @@ tunnel process.
 
 - No env vars. Do not put the Sites UUID in `.freebuff/project-id`.
 
-### Shared GPS cell spike (local)
+### Shared GPS airspace
 
-- Menu **Shared** locks a `BattlefieldSpec` / `cellId`, then uses `BroadcastChannel` for same-origin multi-tab peers (AI fill when alone).
-- Optional LAN relay: `npm i ws` then `npm run relay` → clients use `ws://127.0.0.1:8787?cellId=…` via `NetClient`.
-- Protocol + moderation stubs live under `src/net/`; relay sketch under `server/cell-relay.mjs`.
+- Menu **Shared** locks a `BattlefieldSpec` / `cellId`. Remote pilots render as full Dr.I meshes + liveries (local stays crimson).
+- Default transport: `BroadcastChannel` **LocalLoop** (two tabs, same browser / origin). AI fills waves while alone.
+- Cross-browser: free Cloudflare Durable Object relay in `server/cf-relay/` — open with `?relay=wss://…` or set `VITE_RELAY_URL` before build. See `FREEBUFF_PUBLISH.md` and `server/cf-relay/README.md`.
+- LAN: `npm i ws` then `npm run relay` → `?relay=ws://127.0.0.1:8787`.
+- Pose / fire / kill sync under `src/net/` (`CellSession`, `RemotePilotRoster`).
 
 ## Maps / elevation (free, no keys)
 
@@ -78,6 +80,7 @@ tunnel process.
 | Mode | Win condition |
 |------|----------------|
 | Sortie | Clear four waves, then **LAND AT BASE** and stop on the strip |
+| Shared | Join a GPS cell; fight peers (AI fill when alone). LocalLoop or `?relay=` |
 | Takeoff practice | Roll, lift off, climb clean (**AIRBORNE**) |
 | Landing practice | Approach, touch down, stop on the strip (**TOUCHDOWN**) |
 

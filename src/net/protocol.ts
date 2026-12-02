@@ -1,5 +1,5 @@
 /**
- * Shared GPS cell net protocol (Phase 0 spike).
+ * Shared GPS cell net protocol.
  * Positions are ENU metres relative to the locked cell origin — never raw GPS.
  */
 
@@ -9,6 +9,10 @@ export const NET_TICK_HZ = 20;
 export const POS_SCALE = 100;
 /** Quantize radians → milliradians. */
 export const ANG_SCALE = 1000;
+
+/** Livery keys peers may advertise (local player stays crimson). */
+export const PEER_LIVERIES = ['tan', 'olive', 'grey', 'ace', 'red'] as const;
+export type PeerLivery = (typeof PEER_LIVERIES)[number];
 
 export type NetRole = 'host' | 'peer';
 
@@ -25,17 +29,19 @@ export interface QuantizedPose {
 }
 
 export type ClientMessage =
-  | { t: 'hello'; protocol: number; cellId: string; name: string }
+  | { t: 'hello'; protocol: number; cellId: string; name: string; livery?: string }
   | { t: 'pose'; seq: number; pose: QuantizedPose; fire: boolean; health: number }
+  | { t: 'kill'; targetId: string; cause?: string }
   | { t: 'leave' }
   | { t: 'chat'; text: string }
   | { t: 'report'; targetId: string; reason: string };
 
 export type ServerMessage =
-  | { t: 'welcome'; protocol: number; peerId: string; cellId: string; players: RemoteSnapshot[] }
+  | { t: 'welcome'; protocol: number; peerId: string; cellId: string; players: RemoteSnapshot[]; livery?: string }
   | { t: 'join'; peer: RemoteSnapshot }
   | { t: 'leave'; peerId: string }
   | { t: 'state'; seq: number; peers: RemoteSnapshot[] }
+  | { t: 'kill'; attackerId: string; targetId: string; cause?: string }
   | { t: 'kick'; reason: string }
   | { t: 'error'; message: string };
 
@@ -47,6 +53,8 @@ export interface RemoteSnapshot {
   health: number;
   /** Spawn protection remaining (server-authoritative sketch). */
   spawnGuard: number;
+  /** Livery key for remote Dr.I paint (never raw GPS). */
+  livery?: string;
 }
 
 export function quantizePose(p: {
@@ -100,4 +108,24 @@ export function decodeServer(raw: string): ServerMessage | null {
   } catch {
     return null;
   }
+}
+
+/** Append cellId to a relay base URL. */
+export function relayUrlForCell(base: string, cellId: string): string {
+  const trimmed = base.trim().replace(/\/$/, '');
+  const sep = trimmed.includes('?') ? '&' : '?';
+  return `${trimmed}${sep}cellId=${encodeURIComponent(cellId)}`;
+}
+
+/**
+ * Resolve a public/LAN WebSocket relay.
+ * Precedence: `?relay=` query → `VITE_RELAY_URL` build env → null (LocalLoop).
+ */
+export function resolveRelayUrl(): string | null {
+  if (typeof window !== 'undefined') {
+    const q = new URLSearchParams(window.location.search).get('relay');
+    if (q && q.trim()) return q.trim();
+  }
+  const env = (import.meta.env.VITE_RELAY_URL as string | undefined)?.trim();
+  return env || null;
 }

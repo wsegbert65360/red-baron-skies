@@ -1,13 +1,14 @@
 /**
- * Tiny WebSocket cell relay for the 2–4 player spike.
+ * Tiny WebSocket cell relay for 2–4 player Shared mode.
  *
- *   npm run build
- *   node server/cell-relay.mjs
+ *   npm i ws
+ *   npm run relay
  *
  * Clients connect with ?cellId=cell:38.5300:-93.5200
- * No auth, no persistence — local / LAN playtests only.
+ * No auth, no persistence — local / LAN playtests.
  *
- * Requires: npm i ws   (optional peer dep; not bundled with the Vite app)
+ * For two browsers on Freebuff (cross-device), deploy server/cf-relay
+ * to Cloudflare Workers free Durable Objects instead — see FREEBUFF_PUBLISH.md.
  */
 
 import { createServer } from 'node:http';
@@ -16,15 +17,34 @@ import { WebSocketServer } from 'ws';
 const PORT = Number(process.env.RBS_RELAY_PORT || 8787);
 const CAPACITY = 4;
 const PROTOCOL = 1;
+const PEER_LIVERIES = ['tan', 'olive', 'grey', 'ace', 'red'];
 
-/** @typedef {{ id: string, name: string, cellId: string, pose: object, fire: boolean, health: number, spawnGuard: number, ws: import('ws').WebSocket }} Peer */
+/** @typedef {{ id: string, name: string, cellId: string, pose: object, fire: boolean, health: number, spawnGuard: number, livery: string, ws: import('ws').WebSocket }} Peer */
 
 /** @type {Map<string, Map<string, Peer>>} */
 const cells = new Map();
 
-const httpServer = createServer((_req, res) => {
-  res.writeHead(200, { 'content-type': 'text/plain' });
-  res.end('Red Baron Skies cell relay\n');
+const httpServer = createServer((req, res) => {
+  const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+  if (url.pathname === '/health') {
+    res.writeHead(200, {
+      'content-type': 'application/json',
+      'access-control-allow-origin': '*',
+    });
+    res.end(JSON.stringify({
+      ok: true,
+      protocol: PROTOCOL,
+      capacity: CAPACITY,
+      cells: cells.size,
+      peers: [...cells.values()].reduce((n, room) => n + room.size, 0),
+    }));
+    return;
+  }
+  res.writeHead(200, {
+    'content-type': 'text/plain',
+    'access-control-allow-origin': '*',
+  });
+  res.end('Red Baron Skies cell relay\nGET /health · WS ?cellId=cell:…\n');
 });
 
 const wss = new WebSocketServer({ server: httpServer });
@@ -45,6 +65,8 @@ wss.on('connection', (ws, req) => {
     return;
   }
 
+  const livery = PEER_LIVERIES[room.size % PEER_LIVERIES.length];
+
   /** @type {Peer} */
   const peer = {
     id: peerId,
@@ -54,6 +76,7 @@ wss.on('connection', (ws, req) => {
     fire: false,
     health: 1,
     spawnGuard: 8,
+    livery,
     ws,
   };
 
@@ -69,7 +92,15 @@ wss.on('connection', (ws, req) => {
         ws.send(JSON.stringify({ t: 'error', message: 'Protocol mismatch' }));
         return;
       }
+      if (msg.cellId && msg.cellId !== cellId) {
+        ws.send(JSON.stringify({ t: 'error', message: 'cellId mismatch' }));
+        ws.close();
+        return;
+      }
       peer.name = String(msg.name || 'Pilot').slice(0, 24);
+      if (typeof msg.livery === 'string' && PEER_LIVERIES.includes(msg.livery)) {
+        peer.livery = msg.livery;
+      }
       room.set(peerId, peer);
       const others = [...room.values()].filter((p) => p.id !== peerId).map(snapshot);
       ws.send(JSON.stringify({
@@ -78,20 +109,33 @@ wss.on('connection', (ws, req) => {
         peerId,
         cellId,
         players: others,
+        livery: peer.livery,
       }));
       broadcast(room, peerId, { t: 'join', peer: snapshot(peer) });
       return;
     }
     if (msg.t === 'pose') {
+      if (!room.has(peerId)) return;
       peer.pose = msg.pose;
       peer.fire = !!msg.fire;
       peer.health = Number(msg.health) || 0;
       peer.spawnGuard = Math.max(0, peer.spawnGuard - 0.05);
-      // Fan out compact state to others in the cell.
       broadcast(room, peerId, {
         t: 'state',
         seq: msg.seq || 0,
         peers: [snapshot(peer)],
+      });
+      return;
+    }
+    if (msg.t === 'kill') {
+      if (!room.has(peerId)) return;
+      const targetId = String(msg.targetId || '');
+      if (!targetId) return;
+      broadcast(room, null, {
+        t: 'kill',
+        attackerId: peerId,
+        targetId,
+        cause: typeof msg.cause === 'string' ? msg.cause.slice(0, 24) : 'guns',
       });
       return;
     }
@@ -115,17 +159,20 @@ function snapshot(peer) {
     fire: peer.fire,
     health: peer.health,
     spawnGuard: peer.spawnGuard,
+    livery: peer.livery,
   };
 }
 
+/** @param {string | null} exceptId  null = include everyone */
 function broadcast(room, exceptId, msg) {
   const raw = JSON.stringify(msg);
   for (const p of room.values()) {
-    if (p.id === exceptId) continue;
+    if (exceptId != null && p.id === exceptId) continue;
     if (p.ws.readyState === 1) p.ws.send(raw);
   }
 }
 
 httpServer.listen(PORT, () => {
   console.log(`[rbs-relay] ws://127.0.0.1:${PORT}?cellId=cell:…  (capacity ${CAPACITY})`);
+  console.log(`[rbs-relay] health http://127.0.0.1:${PORT}/health`);
 });

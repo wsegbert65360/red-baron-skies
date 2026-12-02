@@ -15,14 +15,16 @@ export interface NetClientOptions {
   url: string;
   cellId: string;
   name?: string;
+  livery?: string;
   /** Called on remote join/leave/state. */
   onPeers?: (peers: RemoteSnapshot[]) => void;
   onStatus?: (status: NetStatus, detail?: string) => void;
   onMessage?: (msg: ServerMessage) => void;
+  onKill?: (attackerId: string, targetId: string, cause?: string) => void;
 }
 
 /**
- * Thin WebSocket client for the cell spike.
+ * Thin WebSocket client for the cell relay (LAN Node or Cloudflare DO).
  * When the relay is unreachable, status becomes `alone` and the caller fills with AI.
  */
 export class NetClient {
@@ -67,6 +69,7 @@ export class NetClient {
         protocol: NET_PROTOCOL,
         cellId: this.opts.cellId,
         name: this.opts.name ?? 'Pilot',
+        livery: this.opts.livery,
       });
     });
     ws.addEventListener('message', (event) => {
@@ -103,6 +106,10 @@ export class NetClient {
     health: number,
   ): void {
     this.sendPose(quantizePose(p), fire, health);
+  }
+
+  sendKill(targetId: string, cause = 'guns'): void {
+    this.send({ t: 'kill', targetId, cause });
   }
 
   leave(): void {
@@ -148,6 +155,9 @@ export class NetClient {
       case 'state':
         for (const p of msg.peers) this.peers.set(p.id, p);
         this.opts.onPeers?.(this.listPeers());
+        break;
+      case 'kill':
+        this.opts.onKill?.(msg.attackerId, msg.targetId, msg.cause);
         break;
       case 'kick':
         this.setStatus('error', msg.reason);

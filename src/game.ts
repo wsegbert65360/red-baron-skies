@@ -28,7 +28,13 @@ import type { HudData, HudPoint, Mode, UI } from './ui';
 import { assistFlare, landingAdvice } from './landing';
 import { cloneSettings, type GameSettings } from './settings';
 import type { BattlefieldSpec } from './battlefield-spec';
-import { LocalLoop, NET_TICK_HZ, type RemoteSnapshot } from './net';
+import {
+  CellSession,
+  NET_TICK_HZ,
+  PEER_LIVERIES,
+  RemotePilotRoster,
+  type RemoteSnapshot,
+} from './net';
 
 export interface GameOptions {
   canvas: HTMLCanvasElement;
@@ -84,9 +90,11 @@ export class Game {
   private mode: Mode;
   private settings: GameSettings;
   private spec: BattlefieldSpec | null;
-  private net: LocalLoop | null = null;
+  private net: CellSession | null = null;
   private netPeers: RemoteSnapshot[] = [];
   private netAcc = 0;
+  private remotes: RemotePilotRoster | null = null;
+  private remoteGunCooldown = 0;
   private onExit: () => void;
   private onRestart: () => void;
 
@@ -297,10 +305,13 @@ export class Game {
 
     if (this.isCombatMode()) {
       this.phase = 'fight';
-      this.spawnWave(0);
       if (this.mode === 'shared') {
-        this.ui.toast('Shared cell', this.spec?.cellId ?? 'AI fill until peers join');
+        // AI fill only while alone; peers replace waves when they join.
+        this.spawnWave(0);
+        const via = this.net?.transport === 'relay' ? 'relay' : 'LocalLoop (multi-tab)';
+        this.ui.toast('Shared cell', `${this.spec?.cellId ?? 'cell'} · ${via}`);
       } else {
+        this.spawnWave(0);
         this.ui.toast('Wave 1 inbound', approachCallout(WAVES[0].approach));
       }
       this.pulseCamera(0.55, 0.7);
@@ -314,19 +325,53 @@ export class Game {
   }
 
   private beginNet(): void {
-    if (this.mode !== 'shared' || !this.spec) return;
-    this.net = new LocalLoop({
+    if (this.mode !== 'shared' || !this.spec || !this.model) return;
+    this.remotes = new RemotePilotRoster(this.model, this.scene);
+    const peerPaint = PEER_LIVERIES[Math.floor(Math.random() * PEER_LIVERIES.length)];
+    this.net = new CellSession({
       cellId: this.spec.cellId,
       name: 'Pilot',
+      // Local mesh stays crimson; advertised livery is what peers render for us.
+      livery: peerPaint,
       onPeers: (peers) => {
         this.netPeers = peers;
+        this.remotes?.sync(peers);
+        // Peers present → stop advancing AI waves (AI fill when alone only).
+        if (peers.length > 0 && this.phase === 'fight') {
+          this.waveTimer = Math.max(this.waveTimer, 999);
+        }
       },
       onStatus: (status, detail) => {
         if (status === 'joined') this.ui.toast('Peer joined', detail);
+        else if (status === 'connecting') this.ui.toast('Connecting relay', detail ?? '…');
         else if (detail) this.ui.toast('Shared cell', detail);
+      },
+      onKill: (attackerId, targetId, cause) => {
+        this.handleNetKill(attackerId, targetId, cause);
       },
     });
     this.net.start();
+  }
+
+  private handleNetKill(attackerId: string, targetId: string, cause?: string): void {
+    const selfId = this.net?.peerId;
+    if (selfId && targetId === selfId && this.player && !this.player.health.dead) {
+      this.beginDefeat('YOU WERE SHOT DOWN', cause === 'guns'
+        ? 'A peer shot you down.'
+        : 'You were shot down in the cell.');
+      return;
+    }
+    // Local shooter already credited the kill in onHit — only ensure mesh state.
+    if (attackerId === selfId) {
+      this.remotes?.markDead(targetId);
+      return;
+    }
+    const remote = this.remotes?.markDead(targetId);
+    if (remote) {
+      this.combat.burst(remote.aircraft.state.pos, true);
+      this.audio.playAt('crash', remote.aircraft.state.pos, this.camera.position, 1);
+      this.ui.toast('Peer down', remote.name);
+    }
   }
 
   private spawnPlayer(): void {
@@ -398,6 +443,8 @@ export class Game {
     this.net?.stop();
     this.net = null;
     this.netPeers = [];
+    this.remotes?.clear();
+    this.remotes = null;
     this.audio.stopEngine();
     this.combat.clear();
     for (const enemy of this.enemies) enemy.aircraft.dispose();
@@ -510,8 +557,8 @@ export class Game {
         autoUnjam: this.settings.assists.autoUnjam,
       });
       if (rounds > 0) {
-        const { enemy } = this.enemyStatus(player.state.pos);
-        this.combat.fireFrom(player.state, 'player', rounds, enemy?.aircraft.state, {
+        const { aircraft: aimAt } = this.enemyStatus(player.state.pos);
+        this.combat.fireFrom(player.state, 'player', rounds, aimAt?.state, {
           startRound,
           aimAssist: this.settings.assists.aim,
         });
@@ -640,6 +687,16 @@ export class Game {
         faction: 'enemy',
       });
     }
+    for (const remote of this.remotes?.list() ?? []) {
+      if (remote.dead || remote.aircraft.health.dead) continue;
+      if (remote.spawnGuard > 0) continue;
+      targets.push({
+        pos: remote.aircraft.state.pos,
+        orientation: remote.aircraft.state.orientation,
+        health: remote.aircraft.health,
+        faction: 'enemy',
+      });
+    }
     this.combat.step(dt, targets, this.heightAt, this.onHit);
 
     this.checkGround(dt);
@@ -739,6 +796,19 @@ export class Game {
     const enemy = this.enemies.find((e) => e.aircraft.health === hit.target.health);
     if (enemy && !enemy.dead && (hit.outcome.killed || hit.target.health.dead)) {
       this.killEnemy(enemy);
+      return;
+    }
+    const remote = this.remotes?.list().find((r) => r.aircraft.health === hit.target.health);
+    if (remote && !remote.dead && (hit.outcome.killed || hit.target.health.dead)) {
+      remote.dead = true;
+      remote.aircraft.health.dead = true;
+      this.kills += 1;
+      this.audio.playAt('crash', remote.aircraft.state.pos, ear, 1);
+      this.audio.pulseRumble(2, 0.18, 0.38, 0.11);
+      this.combat.burst(remote.aircraft.state.pos, true);
+      this.pulseCamera(0.7, 0.75);
+      this.ui.toast('Peer down', `${remote.name} · ${this.kills} ${this.kills === 1 ? 'kill' : 'kills'}`);
+      this.net?.sendKill(remote.id, 'guns');
     }
   };
 
@@ -764,26 +834,40 @@ export class Game {
     if (!this.net) return;
     this.netAcc += dt;
     const interval = 1 / NET_TICK_HZ;
-    if (this.netAcc < interval) return;
-    this.netAcc %= interval;
-    const att = attitude(player.state);
-    this.net.sendPoseFromWorld(
-      {
-        x: player.state.pos.x,
-        y: player.state.pos.y,
-        z: player.state.pos.z,
-        yaw: att.heading,
-        pitch: att.pitch,
-        roll: att.bank,
-        vx: player.state.vel.x,
-        vy: player.state.vel.y,
-        vz: player.state.vel.z,
-      },
-      fire,
-      player.health.structuralIntegrity(),
-    );
-    // Peers are stubs for now — AI still fills the cell when alone.
-    void this.netPeers;
+    if (this.netAcc >= interval) {
+      this.netAcc %= interval;
+      const att = attitude(player.state);
+      this.net.sendPoseFromWorld(
+        {
+          x: player.state.pos.x,
+          y: player.state.pos.y,
+          z: player.state.pos.z,
+          yaw: att.heading,
+          pitch: att.pitch,
+          roll: att.bank,
+          vx: player.state.vel.x,
+          vy: player.state.vel.y,
+          vz: player.state.vel.z,
+        },
+        fire && !player.health.dead,
+        player.health.dead ? 0 : player.health.structuralIntegrity(),
+      );
+    }
+
+    // Drive remote Dr.I meshes + rising-edge gun bursts from peers.
+    const firing = this.remotes?.tick(this.netPeers, dt) ?? [];
+    this.remoteGunCooldown = Math.max(0, this.remoteGunCooldown - dt);
+    for (const remote of firing) {
+      if (remote.dead || remote.spawnGuard > 0) continue;
+      this.combat.fireFrom(remote.aircraft.state, 'enemy', 2, undefined, {
+        aimAssist: false,
+        damageScale: 1,
+      });
+      if (this.remoteGunCooldown <= 0) {
+        this.remoteGunCooldown = GUNS.reportInterval;
+        this.audio.playAt('guns', remote.aircraft.state.pos, this.camera.position, 0.45);
+      }
+    }
   }
 
   private fallWreck(enemy: Enemy, dt: number): void {
@@ -1026,7 +1110,10 @@ export class Game {
 
   private updateWaves(dt: number): void {
     if (this.phase === 'over' || this.phase === 'practice') return;
+    // Shared with peers: human pilots are the opposition — no further AI waves.
+    if (this.mode === 'shared' && this.netPeers.length > 0) return;
     if (this.enemies.some((e) => !e.dead)) return;
+    if (this.remotes?.list().some((r) => !r.dead)) return;
 
     if (this.waveIndex < WAVES.length - 1) {
       this.waveTimer -= dt;
@@ -1041,6 +1128,8 @@ export class Game {
     }
 
     if (this.phase === 'fight') {
+      // In shared solo-fill, clear sky still sends you home; with peers, stay fighting.
+      if (this.mode === 'shared' && this.netPeers.length > 0) return;
       this.phase = 'rtb';
       this.guidanceCooldown = 0.5;
       this.audio.play('hit_confirm', 0.9);
@@ -1178,9 +1267,9 @@ export class Game {
   }
 
   private enemyStatus(position: THREE.Vector3): {
-    enemy: Enemy | null; distanceSquared: number; count: number;
+    aircraft: Aircraft | null; distanceSquared: number; count: number;
   } {
-    let nearest: Enemy | null = null;
+    let nearest: Aircraft | null = null;
     let distanceSquared = Infinity;
     let count = 0;
     for (const enemy of this.enemies) {
@@ -1189,10 +1278,20 @@ export class Game {
       const distance = enemy.aircraft.state.pos.distanceToSquared(position);
       if (distance < distanceSquared) {
         distanceSquared = distance;
-        nearest = enemy;
+        nearest = enemy.aircraft;
       }
     }
-    return { enemy: nearest, distanceSquared, count };
+    // Remotes count as live opposition for HUD / aim assist.
+    for (const remote of this.remotes?.list() ?? []) {
+      if (remote.dead || remote.aircraft.health.dead) continue;
+      count += 1;
+      const distance = remote.aircraft.state.pos.distanceToSquared(position);
+      if (distance < distanceSquared) {
+        distanceSquared = distance;
+        nearest = remote.aircraft;
+      }
+    }
+    return { aircraft: nearest, distanceSquared, count };
   }
 
   private updateHud(): void {
@@ -1207,14 +1306,14 @@ export class Game {
       player.updateInstruments(instruments.speed, player.state.pos.y, rpm);
     }
 
-    const { enemy: nearest, distanceSquared, count: liveEnemies } = this.enemyStatus(player.state.pos);
+    const { aircraft: nearest, distanceSquared, count: liveEnemies } = this.enemyStatus(player.state.pos);
 
     const inCombat = this.phase === 'fight' && this.isCombatMode();
     const target = inCombat && nearest
-      ? this.targetCue(nearest.aircraft.state.pos, Math.sqrt(distanceSquared))
+      ? this.targetCue(nearest.state.pos, Math.sqrt(distanceSquared))
       : null;
     const shot = target && target.bearing === null && nearest
-      ? gunIntercept(player.state, nearest.aircraft.state)
+      ? gunIntercept(player.state, nearest.state)
       : null;
     const lead = shot && shot.time < BULLET_LIFE && target && target.distance <= AIM_ASSIST_RANGE
       ? shot.impact.clone().project(this.camera)

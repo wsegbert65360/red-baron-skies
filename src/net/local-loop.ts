@@ -1,10 +1,11 @@
 /**
  * In-tab 2–4 player prototype using BroadcastChannel (same browser / same origin).
- * Useful for wiring pose sync without a relay. Open two tabs → same cellId.
+ * Open two tabs on the same Freebuff URL → same cellId → fight without a relay.
  */
 
 import {
   NET_PROTOCOL,
+  PEER_LIVERIES,
   quantizePose,
   type QuantizedPose,
   type RemoteSnapshot,
@@ -16,6 +17,7 @@ interface HelloFrame {
   cellId: string;
   id: string;
   name: string;
+  livery: string;
 }
 
 interface PoseFrame {
@@ -27,6 +29,15 @@ interface PoseFrame {
   fire: boolean;
   health: number;
   spawnGuard: number;
+  livery: string;
+}
+
+interface KillFrame {
+  kind: 'kill';
+  cellId: string;
+  attackerId: string;
+  targetId: string;
+  cause?: string;
 }
 
 interface LeaveFrame {
@@ -35,31 +46,38 @@ interface LeaveFrame {
   id: string;
 }
 
-type Frame = HelloFrame | PoseFrame | LeaveFrame;
+type Frame = HelloFrame | PoseFrame | KillFrame | LeaveFrame;
 
 export interface LocalLoopOptions {
   cellId: string;
   name?: string;
+  livery?: string;
   onPeers?: (peers: RemoteSnapshot[]) => void;
   onStatus?: (status: 'alone' | 'joined', detail?: string) => void;
+  onKill?: (attackerId: string, targetId: string, cause?: string) => void;
 }
 
-/** Same-origin multi-tab cell spike (no server). */
+/** Same-origin multi-tab cell session (no server). */
 export class LocalLoop {
   private readonly id = `local-${Math.random().toString(36).slice(2, 9)}`;
   private readonly name: string;
   private readonly cellId: string;
+  private readonly livery: string;
   private readonly channel: BroadcastChannel | null;
   private peers = new Map<string, RemoteSnapshot>();
   private onPeers?: (peers: RemoteSnapshot[]) => void;
   private onStatus?: (status: 'alone' | 'joined', detail?: string) => void;
+  private onKill?: (attackerId: string, targetId: string, cause?: string) => void;
   private alive = false;
 
   constructor(opts: LocalLoopOptions) {
     this.cellId = opts.cellId;
     this.name = opts.name ?? 'Pilot';
+    this.livery = opts.livery
+      ?? PEER_LIVERIES[Math.floor(Math.random() * PEER_LIVERIES.length)];
     this.onPeers = opts.onPeers;
     this.onStatus = opts.onStatus;
+    this.onKill = opts.onKill;
     if (typeof BroadcastChannel === 'undefined') {
       this.channel = null;
       return;
@@ -82,6 +100,7 @@ export class LocalLoop {
       cellId: this.cellId,
       id: this.id,
       name: this.name,
+      livery: this.livery,
     });
     this.emitStatus();
   }
@@ -105,6 +124,18 @@ export class LocalLoop {
       fire,
       health,
       spawnGuard: 0,
+      livery: this.livery,
+    });
+  }
+
+  sendKill(targetId: string, cause = 'guns'): void {
+    if (!this.alive) return;
+    this.broadcast({
+      kind: 'kill',
+      cellId: this.cellId,
+      attackerId: this.id,
+      targetId,
+      cause,
     });
   }
 
@@ -123,6 +154,7 @@ export class LocalLoop {
   private handle(frame: Frame): void {
     if (!frame || frame.cellId !== this.cellId) return;
     if (frame.kind === 'hello' && frame.id !== this.id) {
+      if (frame.protocol !== NET_PROTOCOL) return;
       this.peers.set(frame.id, {
         id: frame.id,
         name: frame.name,
@@ -132,6 +164,7 @@ export class LocalLoop {
         fire: false,
         health: 1,
         spawnGuard: 8,
+        livery: frame.livery,
       });
       // Reply so the new tab sees us.
       this.broadcast({
@@ -140,6 +173,7 @@ export class LocalLoop {
         cellId: this.cellId,
         id: this.id,
         name: this.name,
+        livery: this.livery,
       });
       this.emitPeers();
       return;
@@ -152,8 +186,13 @@ export class LocalLoop {
         fire: frame.fire,
         health: frame.health,
         spawnGuard: frame.spawnGuard,
+        livery: frame.livery,
       });
       this.emitPeers();
+      return;
+    }
+    if (frame.kind === 'kill' && frame.attackerId !== this.id) {
+      this.onKill?.(frame.attackerId, frame.targetId, frame.cause);
       return;
     }
     if (frame.kind === 'leave') {
