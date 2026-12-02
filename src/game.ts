@@ -10,7 +10,6 @@ import {
   DIFFICULTY,
   GUNS,
   REARM_SECONDS,
-  TAKEOFF_SPEED,
   WAVES,
   WAVE_AHEAD,
   WAVE_CLEARANCE,
@@ -25,7 +24,18 @@ import {
 import type { Input, InputState } from './input';
 import type { AudioEngine } from './audio';
 import type { HudData, HudPoint, Mode, UI } from './ui';
-import { assistFlare, landingAdvice } from './landing';
+import {
+  assistFlare,
+  landingAdvice,
+  plantTouchdown,
+  rolloutAdvice,
+  stepGroundRoll as rollOnWheels,
+  takeoffSpeed,
+  WHEEL_CLEARANCE,
+  groundPitch,
+  forwardOnGround,
+  readApproach,
+} from './landing';
 import { cloneSettings, type GameSettings } from './settings';
 import {
   AdaptiveQuality,
@@ -62,7 +72,6 @@ export interface GameOptions {
 
 const FIXED_DT = 1 / 120;
 const MAX_STEPS = 12;
-const WHEEL_CLEARANCE = 0.18;
 /** Bevy `hud.rs` BOX_RANGE — hide the target box when this close. */
 const TARGET_BOX_RANGE = 280;
 const COCKPIT_EYE = new THREE.Vector3(0, 1.91, 0.99);
@@ -145,6 +154,8 @@ export class Game {
   };
   private stalled = false;
   private wheelsDown = false;
+  /** Seconds since last rollout advice toast (avoid spam). */
+  private rolloutAdviceCooldown = 0;
   private playerSmoke = 0;
   private guidanceCooldown = 0;
   private playerGunReport = 0;
@@ -916,39 +927,34 @@ export class Game {
     );
   }
 
-  /** Minimal strip roll so takeoff / landing practice can finish without full gear physics. */
+  /** Bevy ground::roll — thrust/drag, rolling friction, bounce settle, damage steer. */
   private stepGroundRoll(
     player: Aircraft,
     control: { pitch: number; roll: number; yaw: number; throttle: number },
     dt: number,
   ): void {
-    const state = player.state;
-    const ground = this.heightAt(state.pos.x, state.pos.z);
-    const att = attitude(state);
-    const fwd = new THREE.Vector3(Math.sin(att.heading), 0, -Math.cos(att.heading));
-    const thrust = player.params.maxThrust * control.throttle / player.params.mass;
-    const speed = state.vel.length();
-    const drag = 0.015 + speed * 0.004;
-    const accel = thrust - drag * speed - (control.throttle < 0.05 ? 8 : 0);
-    const nextSpeed = Math.max(0, speed + accel * dt);
-    state.vel.copy(fwd).multiplyScalar(nextSpeed);
-    state.pos.addScaledVector(state.vel, dt);
-    state.pos.y = ground + WHEEL_CLEARANCE;
-    state.angVel.set(0, 0, 0);
-
-    const yawRate = control.yaw * 0.55 + control.roll * 0.25;
-    const dq = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -yawRate * dt);
-    state.orientation.premultiply(dq).normalize();
-    // Keep gear planted: slight nose-up for takeoff run feel.
-    const planted = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.02, att.heading + yawRate * dt, 0));
-    state.orientation.slerp(planted, 0.35);
-
+    const onRunway = this.battlefield.isOnRunway(player.state.pos.x, player.state.pos.z, 24);
+    const result = rollOnWheels(
+      player.state,
+      control,
+      player.params,
+      dt,
+      this.heightAt,
+      player.health.rollBias(),
+    );
     player.sync(dt);
 
-    const liftOff = nextSpeed >= TAKEOFF_SPEED && control.pitch > 0.25;
-    if (liftOff) {
+    this.rolloutAdviceCooldown = Math.max(0, this.rolloutAdviceCooldown - dt);
+    if (this.rolloutAdviceCooldown <= 0 && (this.phase === 'rtb' || this.mode === 'landing')) {
+      const tip = rolloutAdvice(player.state, onRunway, control.throttle);
+      if (tip) {
+        this.ui.toast(tip);
+        this.rolloutAdviceCooldown = 5.5;
+      }
+    }
+
+    if (result.lifted) {
       this.wheelsDown = false;
-      state.vel.y = 4 + (nextSpeed - TAKEOFF_SPEED) * 0.15;
       this.audio.play('touchdown', 0.35, 1.2);
       this.ui.toast('Airborne', 'Climb away from the strip');
       this.pulseCamera(0.35, 0.45);
@@ -1204,24 +1210,29 @@ export class Game {
     const agl = pos.y - ground;
     if (agl > 2.5) return;
 
-    const speed = player.state.vel.length();
     const onRunway = this.battlefield.isOnRunway(pos.x, pos.z, 24);
-    const soft = speed < 45 && Math.abs(attitude(player.state).bank) < 0.45;
-    const advice = landingAdvice(player.state, onRunway);
+    const fwd = forwardOnGround(attitude(player.state).heading);
+    const slope = groundPitch(pos, fwd, this.heightAt);
+    const approach = readApproach(player.state, onRunway, slope);
+    const soft = approach.speed < 45 && Math.abs(attitude(player.state).bank) < 0.45;
+    const advice = landingAdvice(player.state, onRunway, slope);
     if (advice) this.lastLandingAdvice = advice;
 
     if ((this.phase === 'rtb' || this.mode === 'landing') && onRunway && soft && !advice) {
       this.wheelsDown = true;
-      this.audio.play('touchdown', 0.8);
-      this.ui.toast('Touchdown', 'Roll out and stop on the strip');
-      this.pulseCamera(0.4, 0.5);
-      pos.y = ground + WHEEL_CLEARANCE;
-      player.state.vel.y = 0;
-      player.state.vel.multiplyScalar(0.85);
+      const plant = plantTouchdown(player.state, ground, onRunway, this.heightAt);
+      const volume = 0.45 + plant.firmness * 0.5;
+      this.audio.play('touchdown', volume, 1.05 - plant.firmness * 0.15);
+      this.ui.toast(
+        plant.firmness > 0.55 ? 'Firm touchdown' : 'Touchdown',
+        'Roll out and stop on the strip',
+      );
+      this.pulseCamera(0.28 + plant.firmness * 0.35, 0.35 + plant.firmness * 0.35);
+      this.rolloutAdviceCooldown = 2.5;
       return;
     }
 
-    if (speed > 45 || !soft || advice) {
+    if (approach.speed > 45 || !soft || advice) {
       this.beginDefeat(
         advice ? 'LANDING MISSED' : 'YOU WERE SHOT DOWN',
         advice ? advice : 'You flew into the ground.',
@@ -1243,7 +1254,7 @@ export class Game {
     if (this.mode === 'takeoff') {
       const agl = player.state.pos.y - this.heightAt(player.state.pos.x, player.state.pos.z);
       const speed = player.state.vel.length();
-      if (!this.wheelsDown && agl > 15 && speed >= TAKEOFF_SPEED) {
+      if (!this.wheelsDown && agl > 15 && speed >= takeoffSpeed(player.params)) {
         this.finish(true, 'AIRBORNE', 'Clean takeoff — wheels up and climbing.');
       }
       return;
@@ -1618,11 +1629,28 @@ export class Game {
       : null;
     const showBase = this.phase === 'rtb' || this.mode === 'landing' || this.mode === 'takeoff';
     this.runwayGuide.visible = showBase && this.mode !== 'takeoff';
+    let runwayCue: HudData['runway'] = null;
     if (this.runwayGuide.visible) {
       const runwayDistance = player.state.pos.distanceTo(this.runwayGuide.position);
       const scale = THREE.MathUtils.clamp(runwayDistance / 320, 0.23, 1.2);
       // Keep the chevron in view on short final while its mast stays anchored.
       this.runwayGuide.scale.setScalar(scale);
+      // Screen-space pointer only when the strip is off the windshield (Bevy Pointer).
+      const projected = this.runwayGuide.position.clone().project(this.camera);
+      const onScreen = projected.z > -1 && projected.z < 1
+        && Math.abs(projected.x) < 0.88 && Math.abs(projected.y) < 0.80;
+      if (!onScreen) {
+        const view = this.runwayGuide.position.clone().applyMatrix4(this.camera.matrixWorldInverse);
+        const x = view.x / this.camera.aspect;
+        const y = Math.abs(x) + Math.abs(view.y) < 0.01 ? -1 : view.y;
+        const wide = this.canvas.clientWidth >= 700;
+        const edge = Math.max(Math.abs(x) / (wide ? 0.84 : 0.73), Math.abs(y) / 0.66);
+        runwayCue = {
+          ...this.screenPoint(x / edge, y / edge),
+          distance: runwayDistance,
+          bearing: Math.atan2(x * this.camera.aspect, y),
+        };
+      }
     }
 
     let guidance: string | null = null;
@@ -1689,6 +1717,9 @@ export class Game {
       health: player.health.structuralIntegrity(),
       enemies: liveEnemies,
       kills: this.kills,
+      accuracy: this.isCombatMode()
+        ? (this.shots > 0 ? this.hits / this.shots : 0)
+        : null,
       phase: this.phase,
       combatPhase: this.isCombatMode() || this.phase === 'rtb'
         ? this.combatPhaseLine(liveEnemies)
@@ -1698,6 +1729,7 @@ export class Game {
       gunsStatus,
       gunsWarn,
       target,
+      runway: runwayCue,
       aim,
       leadCue,
     });

@@ -27,6 +27,8 @@ export interface HudData {
   health: number;
   enemies: number;
   kills: number;
+  /** Live hit % (hits/shots) — Bevy combat panel accuracy line. */
+  accuracy: number | null;
   phase: 'fight' | 'rtb' | 'practice' | 'over';
   /** Wave / RTB / shared cell line (Bevy combat panel). */
   combatPhase: string | null;
@@ -42,6 +44,8 @@ export interface HudData {
     bearing: number | null;
     mark: TargetMark;
   }) | null;
+  /** Off-screen cyan runway pointer (RTB / landing) — Bevy RunwayGlyph::Pointer. */
+  runway: (HudPoint & { distance: number; bearing: number }) | null;
   aim: HudPoint | null;
   leadCue: HudPoint | null;
 }
@@ -115,6 +119,8 @@ export class UI {
   private toastEl: HTMLElement;
   private marker: HTMLElement;
   private markerDist: HTMLElement;
+  private runwayMarker: HTMLElement;
+  private runwayDist: HTMLElement;
   private flash: HTMLElement;
   private loading: HTMLElement;
   private loadingText: HTMLElement;
@@ -159,6 +165,8 @@ export class UI {
     this.toastEl = this.buildToast();
     this.marker = this.buildMarker();
     this.markerDist = this.marker.querySelector('.dist') as HTMLElement;
+    this.runwayMarker = this.buildRunwayMarker();
+    this.runwayDist = this.runwayMarker.querySelector('.dist') as HTMLElement;
     this.flash = this.buildFlash();
   }
 
@@ -730,8 +738,8 @@ export class UI {
         <div class="hud-value hud-phase" id="hud-phase">—</div>
         <div class="hud-label" style="margin-top:8px">Target</div>
         <div class="hud-value hud-range" id="hud-range">SKY CLEAR</div>
-        <div class="hud-label" style="margin-top:8px">Enemies · Kills</div>
-        <div class="hud-value" id="hud-enemies">0 · 0</div>
+        <div class="hud-label" style="margin-top:8px">Victories · Accuracy</div>
+        <div class="hud-value" id="hud-enemies">0 · —</div>
       </div>
       <div class="hud-corner hud-bl">
         <div class="hud-label">Throttle</div>
@@ -896,6 +904,20 @@ export class UI {
       '<i class="edge n"></i><i class="edge e"></i>',
       '<i class="edge s"></i><i class="edge w"></i>',
       '</span>',
+      '<span class="bearing" aria-hidden="true"></span>',
+      '<span class="dist"></span>',
+    ].join('');
+    this.root.appendChild(marker);
+    return marker;
+  }
+
+  /** Cyan off-screen strip cue — Bevy RunwayGlyph::Pointer, no on-screen clutter. */
+  private buildRunwayMarker(): HTMLElement {
+    const marker = document.createElement('div');
+    marker.className = 'runway-marker';
+    marker.style.display = 'none';
+    marker.setAttribute('aria-hidden', 'true');
+    marker.innerHTML = [
       '<span class="bearing" aria-hidden="true"></span>',
       '<span class="dist"></span>',
     ].join('');
@@ -1139,6 +1161,7 @@ export class UI {
   hideHud(): void {
     this.hud.classList.remove('visible');
     this.marker.style.display = 'none';
+    this.runwayMarker.style.display = 'none';
     this.guidanceEl?.classList.add('hidden');
   }
 
@@ -1151,7 +1174,10 @@ export class UI {
     set('hud-speed', `${Math.round(data.speed * 3.6)} km/h`);
     set('hud-phase', data.combatPhase ?? '—');
     set('hud-range', data.combatRange ?? 'SKY CLEAR');
-    set('hud-enemies', `${data.enemies} · ${data.kills}`);
+    const accuracyText = data.accuracy == null
+      ? '—'
+      : `${Math.round(data.accuracy * 100)}%`;
+    set('hud-enemies', `${data.kills} · ${accuracyText}`);
     set('hud-ammo', `${data.ammo}`);
     set('hud-heading', `${Math.round(((data.heading % 360) + 360) % 360)}°`);
 
@@ -1197,6 +1223,7 @@ export class UI {
       this.leadCue.style.top = `${data.leadCue.y}px`;
     }
     this.setTarget(data.target);
+    this.setRunway(data.runway);
   }
 
   setTarget(target: HudData['target']): void {
@@ -1212,6 +1239,18 @@ export class UI {
     this.marker.style.left = `${target.x}px`;
     this.marker.style.top = `${target.y}px`;
     this.markerDist.textContent = `${Math.round(target.distance)} m`;
+  }
+
+  setRunway(runway: HudData['runway']): void {
+    if (!runway) {
+      this.runwayMarker.style.display = 'none';
+      return;
+    }
+    this.runwayMarker.style.display = 'block';
+    this.runwayMarker.style.setProperty('--bearing', `${runway.bearing}rad`);
+    this.runwayMarker.style.left = `${runway.x}px`;
+    this.runwayMarker.style.top = `${runway.y}px`;
+    this.runwayDist.textContent = `${Math.round(runway.distance)} m`;
   }
 
   flashHit(): void {

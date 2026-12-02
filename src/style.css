@@ -533,6 +533,24 @@ h1.title em { color: var(--red-bright); font-style: normal; }
   white-space: nowrap; text-shadow: 0 1px 2px #000;
 }
 .target-marker.offscreen .dist { color: #ffb9a8; }
+
+/* Off-screen strip cue only — on-screen uses the 3D cyan mast. */
+.runway-marker {
+  position: absolute; width: 36px; height: 36px; transform: translate(-50%, -50%);
+  pointer-events: none; filter: drop-shadow(0 1px 1px #06201c);
+}
+.runway-marker .bearing {
+  display: block; position: absolute; left: 50%; top: 50%;
+  width: 20px; height: 16px; margin: -8px 0 0 -10px; background: #78f0dc;
+  clip-path: polygon(50% 0%, 100% 100%, 50% 72%, 0% 100%);
+  transform: rotate(var(--bearing, 0rad));
+  transform-origin: 50% 60%;
+}
+.runway-marker .dist {
+  position: absolute; top: calc(100% + 3px); left: 50%; transform: translateX(-50%);
+  font-family: var(--mono); font-size: 11px; font-weight: 700; color: #9ff5e4;
+  white-space: nowrap; text-shadow: 0 1px 2px #000;
+}
 .pause-screen { background: rgba(12, 14, 12, 0.66); }
 .pause-screen .panel { width: min(540px, 100%); }
 
