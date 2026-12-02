@@ -16,6 +16,48 @@ const RUNWAY_LENGTH = 820;
 const RUNWAY_WIDTH = 56;
 
 /**
+ * Bevy `golden_hour` sky language for the web look: warm horizon, deep zenith,
+ * low WNW sun, distant haze, cumulus banks ~2.6–3.4 km. Colours match
+ * `SkyPreset::golden_hour` in crates/game; distances are softened for the
+ * smaller web dogfight range (Bevy fog starts at 12 km).
+ */
+export const SKY = {
+  zenith: new THREE.Color(0.16, 0.40, 0.76),
+  horizon: new THREE.Color(0.97, 0.85, 0.66),
+  glow: new THREE.Color(1.0, 0.88, 0.60),
+  bottom: new THREE.Color(0.62, 0.66, 0.58),
+  fog: new THREE.Color(0.82, 0.84, 0.88),
+  fogStart: 5600,
+  fogEnd: 26000,
+  sunElevDeg: 9,
+  sunAzimuthDeg: 250,
+  sunColor: new THREE.Color(1.0, 0.94, 0.82),
+  hemiSky: new THREE.Color(0.58, 0.66, 0.86),
+  hemiGround: new THREE.Color(0.34, 0.38, 0.22),
+  cloudBase: 2600,
+  cloudThickness: 850,
+  cloudBanks: 26,
+  mapSpan: 16000,
+} as const;
+
+/** Unit vector from ground toward the sun (Bevy `sun_direction`). */
+export function sunDirection(out = new THREE.Vector3()): THREE.Vector3 {
+  const elev = (SKY.sunElevDeg * Math.PI) / 180;
+  const az = (SKY.sunAzimuthDeg * Math.PI) / 180;
+  return out.set(
+    Math.cos(elev) * Math.cos(az),
+    Math.sin(elev),
+    Math.cos(elev) * Math.sin(az),
+  ).normalize();
+}
+
+/** Deterministic 0..1 hash (Bevy terrain::hash spirit, cheap for layout). */
+function skyHash(a: number, b: number, c: number): number {
+  const n = Math.sin(a * 127.1 + b * 311.7 + c * 74.7) * 43758.5453;
+  return n - Math.floor(n);
+}
+
+/**
  * The battlefield owns the ground the sortie flies over. It places a grass
  * strip on the flattest ground near the cell centre, flattens the strip into
  * the height field, and exposes the blended height used by both physics and
@@ -190,7 +232,8 @@ export class TerrainRenderer {
   private streamDetail: THREE.Mesh | null = null;
   private disposed = false;
   private sky: THREE.Mesh;
-  private sun: THREE.Mesh;
+  private sun: THREE.Group;
+  private readonly sunDir = sunDirection();
   private lastFocus = new THREE.Vector2(1e9, 1e9);
 
   constructor(battlefield: Battlefield) {
@@ -338,20 +381,23 @@ export class TerrainRenderer {
   }
 
   private buildSky(): THREE.Mesh {
-    const geometry = new THREE.SphereGeometry(26000, 32, 16);
+    const geometry = new THREE.SphereGeometry(28000, 32, 16);
     const material = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
+      fog: false,
       uniforms: {
-        top: { value: new THREE.Color(0x3f74a8) },
-        horizon: { value: new THREE.Color(0xd9e4e8) },
-        bottom: { value: new THREE.Color(0x9aa88f) },
+        top: { value: SKY.zenith.clone() },
+        horizon: { value: SKY.horizon.clone() },
+        bottom: { value: SKY.bottom.clone() },
+        glow: { value: SKY.glow.clone() },
+        sunDir: { value: this.sunDir.clone() },
       },
       vertexShader: `
-        varying vec3 vWorld;
+        varying vec3 vDir;
         void main() {
           vec4 world = modelMatrix * vec4(position, 1.0);
-          vWorld = normalize(world.xyz);
+          vDir = normalize(world.xyz - cameraPosition);
           gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
         }
       `,
@@ -359,10 +405,22 @@ export class TerrainRenderer {
         uniform vec3 top;
         uniform vec3 horizon;
         uniform vec3 bottom;
-        varying vec3 vWorld;
+        uniform vec3 glow;
+        uniform vec3 sunDir;
+        varying vec3 vDir;
         void main() {
-          float h = clamp(vWorld.y, -1.0, 1.0);
-          vec3 c = h > 0.0 ? mix(horizon, top, pow(h, 0.55)) : mix(horizon, bottom, pow(-h, 0.4));
+          vec3 dir = normalize(vDir);
+          float h = clamp(dir.y, -1.0, 1.0);
+          // Warm Bevy-style gradient: cream horizon, deep zenith, soft ground haze.
+          vec3 c = h > 0.0
+            ? mix(horizon, top, pow(h, 0.62))
+            : mix(horizon, bottom, pow(-h, 0.42));
+          float mu = max(dot(dir, normalize(sunDir)), 0.0);
+          // Cheap Mie glow + tight disk highlight (Bevy SunDisk spirit).
+          float mie = pow(mu, 12.0) * 0.42 + pow(mu, 64.0) * 0.72;
+          c += glow * mie;
+          float band = exp(-abs(h) * 7.5);
+          c = mix(c, mix(c, glow, 0.4), band * pow(mu, 3.5) * 0.55);
           gl_FragColor = vec4(c, 1.0);
         }
       `,
@@ -374,44 +432,83 @@ export class TerrainRenderer {
     return mesh;
   }
 
+  /**
+   * Bevy billboard-fallback spirit: 26 cumulus banks of cream lobes at
+   * 2.6–3.4 km. Shared low-poly spheres — no volumetric march (size/perf).
+   */
   private buildClouds(): THREE.Group {
     const clouds = new THREE.Group();
-    const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = 256;
-    const context = canvas.getContext('2d')!;
-    // Paint overlapping soft lobes once. Every cloud reuses this small texture.
-    const puffs = [[78, 140, 64], [109, 108, 70], [157, 112, 78], [185, 143, 62], [120, 155, 76]];
-    for (const [x, y, radius] of puffs) {
-      const gradient = context.createRadialGradient(x - 9, y - 13, radius * 0.10, x, y, radius);
-      gradient.addColorStop(0, 'rgba(255, 252, 239, 0.91)');
-      gradient.addColorStop(0.56, 'rgba(210, 220, 223, 0.56)');
-      gradient.addColorStop(1, 'rgba(188, 204, 215, 0)');
-      context.fillStyle = gradient;
-      context.fillRect(x - radius, y - radius, radius * 2, radius * 2);
-    }
-    const map = new THREE.CanvasTexture(canvas);
-    map.colorSpace = THREE.SRGBColorSpace;
-    const material = new THREE.SpriteMaterial({ map, transparent: true, depthWrite: false, opacity: 0.96 });
-    for (let i = 0; i < 30; i++) {
-      const angle = i * 2.39996;
-      const distance = 2300 + (i * 7919) % 15500;
-      const width = 650 + (i * 463) % 1500;
-      const cloud = new THREE.Sprite(material);
-      cloud.position.set(Math.cos(angle) * distance, 1100 + (i * 181) % 850, Math.sin(angle) * distance);
-      cloud.scale.set(width, width * 0.57, 1);
-      clouds.add(cloud);
+    clouds.name = 'clouds';
+    const geometry = new THREE.SphereGeometry(1, 10, 8);
+    const material = new THREE.MeshLambertMaterial({
+      color: 0xfffcf2,
+      emissive: 0x8c877d,
+      emissiveIntensity: 0.55,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+      fog: true,
+    });
+    const half = SKY.mapSpan * 0.44;
+    for (let bank = 0; bank < SKY.cloudBanks; bank++) {
+      const cx = (skyHash(bank, 0, 901) * 2 - 1) * half;
+      const cz = (skyHash(bank, 1, 902) * 2 - 1) * half;
+      const alt = SKY.cloudBase + skyHash(bank, 2, 903) * SKY.cloudThickness;
+      // Fewer lobes than Bevy's 9–15 — enough silhouette, cheap draw.
+      const count = 4 + Math.floor(skyHash(bank, 3, 904) * 4);
+      for (let puff = 0; puff < count; puff++) {
+        const ox = (skyHash(bank, puff * 2 + 5, 905) * 2 - 1) * 620;
+        const oz = (skyHash(bank, puff * 2 + 6, 906) * 2 - 1) * 620;
+        const width = 240 + skyHash(bank, puff + 11, 907) * 380;
+        const lift = (skyHash(bank, puff + 19, 908) * 2 - 1) * 90;
+        const depth = width * (0.7 + skyHash(bank, puff + 23, 909) * 0.6);
+        const lobe = new THREE.Mesh(geometry, material);
+        lobe.position.set(cx + ox, alt + lift, cz + oz);
+        lobe.scale.set(width, width * 0.5, depth);
+        lobe.rotation.y = skyHash(bank, puff + 31, 910) * Math.PI * 2;
+        lobe.renderOrder = -5;
+        lobe.castShadow = false;
+        lobe.receiveShadow = false;
+        clouds.add(lobe);
+      }
     }
     return clouds;
   }
 
-  private buildSun(): THREE.Mesh {
-    const geometry = new THREE.SphereGeometry(260, 12, 12);
-    const material = new THREE.MeshBasicMaterial({ color: 0xfff2c4, fog: false });
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.position.set(-7000, 5200, -9000);
-    mesh.name = 'sun';
-    mesh.frustumCulled = false;
-    return mesh;
+  private buildSun(): THREE.Group {
+    const group = new THREE.Group();
+    group.name = 'sun';
+    const disk = new THREE.Mesh(
+      new THREE.SphereGeometry(220, 12, 12),
+      new THREE.MeshBasicMaterial({ color: SKY.sunColor, fog: false }),
+    );
+    disk.name = 'sun-disk';
+    // Soft corona sprite — cheap Bevy SunDisk halo without a second atmosphere pass.
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 128;
+    const ctx = canvas.getContext('2d')!;
+    const grad = ctx.createRadialGradient(64, 64, 4, 64, 64, 64);
+    grad.addColorStop(0, 'rgba(255, 244, 210, 0.95)');
+    grad.addColorStop(0.28, 'rgba(255, 214, 140, 0.45)');
+    grad.addColorStop(1, 'rgba(255, 180, 90, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 128, 128);
+    const haloMap = new THREE.CanvasTexture(canvas);
+    haloMap.colorSpace = THREE.SRGBColorSpace;
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: haloMap,
+      transparent: true,
+      depthWrite: false,
+      fog: false,
+      blending: THREE.AdditiveBlending,
+      opacity: 0.85,
+    }));
+    halo.scale.set(2400, 2400, 1);
+    halo.name = 'sun-halo';
+    group.add(halo, disk);
+    group.position.copy(this.sunDir).multiplyScalar(18000);
+    group.frustumCulled = false;
+    return group;
   }
 
   /**
@@ -420,7 +517,11 @@ export class TerrainRenderer {
    */
   update(playerPos: THREE.Vector3, forwardXZ?: THREE.Vector3): void {
     this.sky.position.set(playerPos.x, 0, playerPos.z);
-    this.sun.position.set(playerPos.x - 7000, 5200, playerPos.z - 9000);
+    this.sun.position.set(
+      playerPos.x + this.sunDir.x * 18000,
+      playerPos.y + this.sunDir.y * 18000,
+      playerPos.z + this.sunDir.z * 18000,
+    );
     const focus = this.battlefield.lodFocus(playerPos, forwardXZ);
 
     if (this.battlefield.windsor) {
