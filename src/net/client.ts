@@ -81,6 +81,8 @@ export class NetClient {
     });
     ws.addEventListener('close', () => {
       this.ws = null;
+      this.peers.clear();
+      this.opts.onPeers?.([]);
       if (this.status !== 'error') this.setStatus('closed');
       this.setStatus('alone', 'Disconnected — AI fill');
     });

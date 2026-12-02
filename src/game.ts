@@ -92,9 +92,14 @@ export class Game {
   private spec: BattlefieldSpec | null;
   private net: CellSession | null = null;
   private netPeers: RemoteSnapshot[] = [];
+  /** Edge-detect roster size; onPeers also fires on every pose tick. */
+  private lastPeerCount = 0;
+  /** Shared alone again → resume AI fill after this sim-time (0 = idle). */
+  private aiFillResumeAt = 0;
   private netAcc = 0;
   private remotes: RemotePilotRoster | null = null;
   private remoteGunCooldown = 0;
+  private static readonly AI_FILL_RESUME_DELAY = 2.5;
   private onExit: () => void;
   private onRestart: () => void;
 
@@ -328,29 +333,119 @@ export class Game {
     if (this.mode !== 'shared' || !this.spec || !this.model) return;
     this.remotes = new RemotePilotRoster(this.model, this.scene);
     const peerPaint = PEER_LIVERIES[Math.floor(Math.random() * PEER_LIVERIES.length)];
+    this.lastPeerCount = 0;
+    this.aiFillResumeAt = 0;
     this.net = new CellSession({
       cellId: this.spec.cellId,
       name: 'Pilot',
       // Local mesh stays crimson; advertised livery is what peers render for us.
       livery: peerPaint,
       onPeers: (peers) => {
-        this.netPeers = peers;
-        this.remotes?.sync(peers);
-        // Peers present → stop advancing AI waves (AI fill when alone only).
-        if (peers.length > 0 && this.phase === 'fight') {
-          this.waveTimer = Math.max(this.waveTimer, 999);
-        }
+        this.handlePeerRoster(peers);
       },
       onStatus: (status, detail) => {
-        if (status === 'joined') this.ui.toast('Peer joined', detail);
-        else if (status === 'connecting') this.ui.toast('Connecting relay', detail ?? '…');
-        else if (detail) this.ui.toast('Shared cell', detail);
+        // LocalLoop re-emits joined on every pose — do not toast that path.
+        if (status === 'connecting') {
+          this.ui.toast('Connecting relay', detail ?? '…');
+        } else if (status === 'alone' || status === 'closed' || status === 'error') {
+          // Relay drop / disconnect: empty roster so AI fill can resume.
+          if (this.netPeers.length > 0) this.handlePeerRoster([]);
+        } else if (status !== 'joined' && detail) {
+          this.ui.toast('Shared cell', detail);
+        }
       },
       onKill: (attackerId, targetId, cause) => {
         this.handleNetKill(attackerId, targetId, cause);
       },
     });
     this.net.start();
+  }
+
+  /**
+   * Shared cell roster: 2+ humans → end solo/AI immediately and fight live;
+   * back to alone → resume AI fill after a short delay. Works for LocalLoop
+   * and WebSocket relay (both funnel through CellSession.onPeers).
+   */
+  private handlePeerRoster(peers: RemoteSnapshot[]): void {
+    this.netPeers = peers;
+    this.remotes?.sync(peers);
+    if (this.mode !== 'shared' || this.phase === 'over') {
+      this.lastPeerCount = peers.length;
+      return;
+    }
+
+    const count = peers.length;
+    const prev = this.lastPeerCount;
+    this.lastPeerCount = count;
+
+    if (count > 0 && prev === 0) {
+      this.aiFillResumeAt = 0;
+      this.enterLivePvp(peers);
+      return;
+    }
+
+    if (count === 0 && prev > 0) {
+      this.scheduleAiFillResume();
+      return;
+    }
+
+    // Still live with peers — keep AI suppressed even if pose ticks keep firing.
+    if (count > 0) {
+      this.aiFillResumeAt = 0;
+      this.waveTimer = Math.max(this.waveTimer, 999);
+    }
+  }
+
+  /** Clear AI waves / RTB and announce live PvP. */
+  private enterLivePvp(peers: RemoteSnapshot[]): void {
+    this.clearAiOpposition();
+    this.phase = 'fight';
+    this.guidanceCooldown = 0;
+    this.waveTimer = 999;
+    const label = peers.length === 1
+      ? `${peers[0]?.name ?? 'Opponent'} joined`
+      : `${peers.length} opponents in cell`;
+    this.ui.toast('FIGHT ON', `${label} · live PvP`);
+    this.pulseCamera(0.6, 0.75);
+    this.audio.play('hit_confirm', 0.85, 0.9);
+  }
+
+  private clearAiOpposition(): void {
+    for (const enemy of this.enemies) {
+      this.scene.remove(enemy.aircraft.view);
+      enemy.aircraft.dispose();
+    }
+    this.enemies = [];
+    this.combat.clear();
+  }
+
+  private scheduleAiFillResume(): void {
+    if (this.phase === 'over') return;
+    this.aiFillResumeAt = this.time + Game.AI_FILL_RESUME_DELAY;
+    this.ui.toast('Alone again', 'AI fill resumes shortly');
+  }
+
+  private tickAiFillResume(): void {
+    if (this.aiFillResumeAt <= 0) return;
+    if (this.netPeers.length > 0) {
+      this.aiFillResumeAt = 0;
+      return;
+    }
+    if (this.time < this.aiFillResumeAt) return;
+    this.aiFillResumeAt = 0;
+    this.resumeAiFill();
+  }
+
+  /** Prefer AI fill after peers drop back to a solo cell. */
+  private resumeAiFill(): void {
+    if (this.mode !== 'shared' || this.phase === 'over' || this.netPeers.length > 0) return;
+    this.phase = 'fight';
+    this.guidanceCooldown = 0;
+    this.clearAiOpposition();
+    this.spawnWave(0);
+    this.ui.toast('Wave 1 inbound', `${approachCallout(WAVES[0].approach)} · AI fill`);
+    this.pulseCamera(0.5, 0.65);
+    this.audio.play('hit_confirm', 0.55, 0.85);
   }
 
   private handleNetKill(attackerId: string, targetId: string, cause?: string): void {
@@ -443,6 +538,8 @@ export class Game {
     this.net?.stop();
     this.net = null;
     this.netPeers = [];
+    this.lastPeerCount = 0;
+    this.aiFillResumeAt = 0;
     this.remotes?.clear();
     this.remotes = null;
     this.audio.stopEngine();
@@ -700,7 +797,10 @@ export class Game {
     this.combat.step(dt, targets, this.heightAt, this.onHit);
 
     this.checkGround(dt);
-    if (this.isCombatMode()) this.updateWaves(dt);
+    if (this.isCombatMode()) {
+      this.tickAiFillResume();
+      this.updateWaves(dt);
+    }
     this.checkPracticeSuccess();
     if (this.phase === 'rtb') {
       this.guidanceCooldown -= dt;
@@ -1110,8 +1210,8 @@ export class Game {
 
   private updateWaves(dt: number): void {
     if (this.phase === 'over' || this.phase === 'practice') return;
-    // Shared with peers: human pilots are the opposition — no further AI waves.
-    if (this.mode === 'shared' && this.netPeers.length > 0) return;
+    // Shared with peers (or waiting to refill): humans are the opposition / hold AI.
+    if (this.mode === 'shared' && (this.netPeers.length > 0 || this.aiFillResumeAt > 0)) return;
     if (this.enemies.some((e) => !e.dead)) return;
     if (this.remotes?.list().some((r) => !r.dead)) return;
 
