@@ -296,7 +296,13 @@ export class Pilot {
 
     const desiredBank = THREE.MathUtils.clamp(yaw * 2.4, -maxBank, maxBank);
     const roll = THREE.MathUtils.clamp((desiredBank - bank) * 2.6, -1, 1);
-    const pitchCmd = THREE.MathUtils.clamp(pitch * 2.4 + Math.abs(desiredBank) * 0.25, -1, 1);
+    // Banked lift tilts the nose off the aim point, so a turn needs a little
+    // back stick. This term used to be 0.25 x bank (~15 deg at max bank), which
+    // in a fight (always banked) added a permanent climb and let the AI ratchet
+    // above the player in every turn. Keep it small and capped so the nose
+    // tracks the lead instead of climbing away from it.
+    const bankHold = Math.min(Math.abs(desiredBank) * 0.08, 0.1);
+    const pitchCmd = THREE.MathUtils.clamp(pitch * 2.4 + bankHold, -1, 1);
     const yawCmd = THREE.MathUtils.clamp(yaw * 0.25, -0.5, 0.5);
 
     return {
