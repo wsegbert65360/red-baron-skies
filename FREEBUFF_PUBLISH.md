@@ -19,12 +19,12 @@ Site already live:
 - Production: https://red-baron-skies-h3dt33.freebuff.site/
 - `siteId`: see `freebuff-site.json`
 
-**Desktop redeploy is required** after this Shared-airspace build (remote Dr.I meshes + kill sync land in new JS).
+**Desktop redeploy is required** after the PvP-join interrupt build (AI ends on 2nd human · `FIGHT ON` · AI fill resume). Deploy branch: local **`main`** (includes `711378b`). Expected JS: `assets/index-BxRbAaQH.js`.
 
-1. `npm run build` in `web/`
+1. `npm run build` in `web/` (already green on `main`)
 2. Freebuff Desktop → **Red Baron Skies** → Chat mode
-3. `sites_deploy` with `manifestPath` = absolute path to `web/sites-deploy.json`, environment `production` (and `preview` if you use it)
-4. Hard-refresh the live URL; HTML should reference the new hashed `assets/index-*.js`
+3. `sites_deploy` with `manifestPath` = `D:\projects\Red Baron Skies\web\sites-deploy.json`, environment `production` (and `preview` if you use it)
+4. Hard-refresh https://red-baron-skies-h3dt33.freebuff.site/ — HTML must reference `assets/index-BxRbAaQH.js` (or newer hash if rebuilt)
 
 No environment variables in Freebuff Sites. Never store the Sites UUID in `.freebuff/project-id`.
 
