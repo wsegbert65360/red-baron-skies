@@ -27,6 +27,18 @@ export const LIVERIES: Record<string, Livery> = {
 const paintTextures = new Map<string, Promise<THREE.Texture | null>>();
 const paints = new Map<string, THREE.Texture>();
 
+/** Mesh/material names that should receive livery paint (Bevy `fabric`). */
+const PAINTABLE = new Set([
+  'fabric',
+  // gltf-transform --palette merges untextured materials into PaletteMaterial*;
+  // the airframe block is always PaletteMaterial001 on our Draco web build.
+  'palettematerial001',
+]);
+
+function isPaintableMaterial(material: THREE.Material): boolean {
+  return PAINTABLE.has((material.name || '').toLowerCase());
+}
+
 function loadPaint(name: string): Promise<THREE.Texture | null> {
   const existing = paintTextures.get(name);
   if (existing) return existing;
@@ -145,9 +157,11 @@ export class Aircraft {
         const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
         const cloned = materials.map((material) => {
           const copy = (material as THREE.MeshStandardMaterial).clone();
-          // The native model uses a shared fabric material on painted panels.
-          // Cockpit leather, wood, steel and the markings keep their own materials.
-          if (copy.name === 'fabric') {
+          // Shared fabric (or palette-merged stand-in) gets the livery albedo.
+          // Cockpit leather, wood, steel and prop materials keep theirs.
+          if (isPaintableMaterial(copy)) {
+            // Drop any baked palette atlas so red_player / enemy paints show.
+            copy.map = null;
             const paint = livery.paint ? paints.get(livery.paint) : undefined;
             if (paint) {
               copy.map = paint;
@@ -155,13 +169,16 @@ export class Aircraft {
             } else {
               if (livery.replace) copy.color.set(livery.tint);
               else copy.color.lerp(tint, livery.strength);
-              if (livery.paint) void loadPaint(livery.paint).then((loaded) => {
-                if (!loaded || this.disposed) return;
-                copy.map = loaded;
-                copy.color.set(0xffffff);
-                copy.needsUpdate = true;
-              });
+              if (livery.paint) {
+                void loadPaint(livery.paint).then((loaded) => {
+                  if (!loaded || this.disposed) return;
+                  copy.map = loaded;
+                  copy.color.set(0xffffff);
+                  copy.needsUpdate = true;
+                });
+              }
             }
+            copy.needsUpdate = true;
           }
           return copy;
         });

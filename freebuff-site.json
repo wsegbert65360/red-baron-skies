@@ -1,5 +1,7 @@
 {
-  "siteId": null,
+  "siteId": "3f1b9c2e-7a4d-4e6b-9c1f-2a5d8b7e4c31",
   "name": "Red Baron Skies",
-  "notes": "Filled by Freebuff Desktop sites_create after npm run build. Deploy with sites_deploy (manifestPath=sites-deploy.json) then sites_set_published true. Do not put this UUID in .freebuff/project-id. dist must stay under 10 MiB."
+  "previewUrl": "https://red-baron-skies-h3dt33-preview.freebuff.site",
+  "productionUrl": "https://red-baron-skies-h3dt33.freebuff.site",
+  "notes": "siteId from Freebuff sites_list. Preview and production are both published and live. Redeploy with sites_deploy (manifestPath=web/sites-deploy.json) on the environment you want; no republish needed while it stays published. Do not put this UUID in .freebuff/project-id. dist must stay under 10 MiB."
 }

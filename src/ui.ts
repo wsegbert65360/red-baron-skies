@@ -101,6 +101,8 @@ export class UI {
   private briefing: HTMLElement;
   private settingsScreen: HTMLElement;
   private pendingChoice: MenuChoice | null = null;
+  /** True once boot has wired launch, so Take off is safe to run. */
+  private startReady = false;
 
   constructor() {
     this.root = document.getElementById('ui') as HTMLElement;
@@ -216,8 +218,8 @@ export class UI {
     const lonInput = screen.querySelector('#lon') as HTMLInputElement;
     const locationLabel = screen.querySelector('#location-label') as HTMLElement;
     const syncPin = () => {
-      this.lat = latInput.valueAsNumber;
-      this.lon = lonInput.valueAsNumber;
+      if (Number.isFinite(latInput.valueAsNumber)) this.lat = latInput.valueAsNumber;
+      if (Number.isFinite(lonInput.valueAsNumber)) this.lon = lonInput.valueAsNumber;
       this.locationSource = 'pin';
       this.gpsAccuracy = null;
       this.locationLabel = `Pinned ${this.lat.toFixed(4)}, ${this.lon.toFixed(4)}`;
@@ -247,20 +249,27 @@ export class UI {
 
     const start = screen.querySelector('#start') as HTMLButtonElement;
     start.type = 'button';
-    start.disabled = true;
+    // Never `disabled`: a disabled button swallows the tap and looks broken.
+    // `startReady` + aria-disabled keep the click alive for visible feedback.
+    start.disabled = false;
+    start.setAttribute('aria-disabled', 'true');
+    start.classList.add('waiting');
     start.title = 'Still loading…';
     start.style.touchAction = 'manipulation';
     start.style.minHeight = '48px';
     start.style.minWidth = '140px';
     start.addEventListener('click', () => {
-      if (!this.onStart || !latInput.reportValidity() || !lonInput.reportValidity()) return;
+      if (!this.startReady || !this.onStart) {
+        this.toast('Surveying the airfield', 'Take off unlocks in a moment — hang on');
+        return;
+      }
       const enableTilt = window.matchMedia('(hover: none), (pointer: coarse)').matches;
       if (enableTilt) this.onArmMobile?.();
       const choice: MenuChoice = {
         difficulty: this.difficulty,
         mode: this.mode,
-        lat: latInput.valueAsNumber,
-        lon: lonInput.valueAsNumber,
+        lat: this.coordinate(latInput, Number.isFinite(this.lat) ? this.lat : WINDSOR.lat, -85, 85),
+        lon: this.coordinate(lonInput, Number.isFinite(this.lon) ? this.lon : WINDSOR.lon, -180, 180),
         enableTilt,
         source: this.locationSource,
         gpsAccuracy: this.gpsAccuracy,
@@ -573,11 +582,26 @@ export class UI {
     this.onSettingsChanged?.(cloneSettings(this.settings));
   }
 
+  /**
+   * Read a coordinate field, repairing an empty / out-of-range value instead of
+   * returning early — an invalid field must never make Take off do nothing.
+   */
+  private coordinate(input: HTMLInputElement, fallback: number, min: number, max: number): number {
+    const value = input.valueAsNumber;
+    if (Number.isFinite(value) && value >= min && value <= max) return value;
+    input.value = fallback.toFixed(5);
+    this.toast('Coordinates restored', `Using ${fallback.toFixed(4)}`);
+    return fallback;
+  }
+
   /** Enable Take off once boot has wired the launch callback. */
   setStartEnabled(enabled: boolean): void {
     const start = this.menu.querySelector('#start') as HTMLButtonElement | null;
     if (!start) return;
-    start.disabled = !enabled;
+    this.startReady = enabled;
+    start.disabled = false;
+    start.setAttribute('aria-disabled', String(!enabled));
+    start.classList.toggle('waiting', !enabled);
     start.title = enabled ? 'Start the sortie' : 'Still loading…';
   }
 

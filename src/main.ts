@@ -176,10 +176,21 @@ async function boot(): Promise<void> {
       () => {
         lockedSpec = null;
         ui.showMenu((next) => {
-          void beginLaunch(next);
+          startLaunch(next);
         });
       },
     );
+  };
+
+  // A rejected beginLaunch (bad spec, missing DOM) used to vanish as an
+  // unhandled rejection: the menu just sat there. Always restore + explain.
+  const startLaunch = (choice: MenuChoice): void => {
+    void beginLaunch(choice).catch((error) => {
+      console.error('[rbs] launch setup failed', error);
+      lockedSpec = null;
+      restoreMenu();
+      ui.toast('Could not start', error instanceof Error ? error.message : String(error));
+    });
   };
 
   const launch = async (choice: MenuChoice, spec: BattlefieldSpec): Promise<void> => {
@@ -284,7 +295,7 @@ async function boot(): Promise<void> {
 
   // Wire Take off BEFORE slow work so a visible menu can never have a null handler.
   ui.showMenu((choice) => {
-    void beginLaunch(choice);
+    startLaunch(choice);
   });
   ui.setStartEnabled(true);
   ui.showLoading();

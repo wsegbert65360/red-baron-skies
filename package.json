@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "build:sites": "npm run build",
+    "optimize:model": "npx --yes @gltf-transform/cli@4.1.1 optimize source-assets/models/fokker-dr1.glb public/models/fokker-dr1.glb --compress draco --texture-compress false --simplify false --palette false",
     "preview": "vite preview",
     "relay": "node server/cell-relay.mjs"
   },

@@ -18,12 +18,15 @@ export default defineConfig({
     host: '0.0.0.0',
     port: 5173,
     https,
+    // Tunnel / LAN hostnames (trycloudflare etc.) are how phones reach this.
+    allowedHosts: true,
   },
   preview: {
     host: '0.0.0.0',
     port: 4174,
     strictPort: true,
     https,
+    allowedHosts: true,
   },
   build: {
     target: 'safari16',
