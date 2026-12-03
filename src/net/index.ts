@@ -2,6 +2,7 @@ export {
   NET_PROTOCOL,
   NET_TICK_HZ,
   PEER_LIVERIES,
+  planeScore,
   quantizePose,
   dequantizePose,
   encodeClient,

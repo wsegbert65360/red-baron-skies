@@ -18,6 +18,15 @@ export interface HudPoint { x: number; y: number }
 
 export type TargetMark = 'box' | 'arrow' | 'close';
 
+export interface PlaneScoreRow {
+  id: string;
+  name: string;
+  kills: number;
+  hits: number;
+  score: number;
+  you?: boolean;
+}
+
 export interface HudData {
   speed: number;
   altitude: number;
@@ -27,6 +36,10 @@ export interface HudData {
   health: number;
   enemies: number;
   kills: number;
+  /** Local plane score (kills×100 + hits×10). */
+  score: number;
+  /** Live per-plane scores when peers are in the cell. */
+  scores: PlaneScoreRow[] | null;
   /** Live hit % (hits/shots) — Bevy combat panel accuracy line. */
   accuracy: number | null;
   phase: 'fight' | 'rtb' | 'practice' | 'over';
@@ -70,6 +83,10 @@ export interface DebriefData {
   waves: number;
   /** Last landing cue when the sortie ended on a bad approach. */
   landingAdvice: string | null;
+  /** Local plane score. */
+  score: number;
+  /** Per-plane scoreboard when cell match was active. */
+  scores: PlaneScoreRow[] | null;
 }
 
 export interface MenuChoice {
@@ -190,7 +207,7 @@ export class UI {
         <div class="mode-grid modes-4" role="group" aria-label="Flight mode">
           <button type="button" class="mode-card selected" data-mode="sortie" aria-pressed="true">
             <h3>Sortie</h3>
-            <p>Four waves over the real landscape. Survive and land at base.</p>
+            <p>Four waves — nearby pilots in the same GPS cell auto-match (FIGHT ON). No Shared toggle needed.</p>
           </button>
           <button type="button" class="mode-card" data-mode="takeoff" aria-pressed="false">
             <h3>Takeoff</h3>
@@ -202,7 +219,7 @@ export class UI {
           </button>
           <button type="button" class="mode-card" data-mode="shared" aria-pressed="false">
             <h3>Shared</h3>
-            <p>Join a GPS cell with 2–4 pilots. Location stays on-device; peers see ENU only.</p>
+            <p>Same cell match as Sortie, labeled for PvP. AI fill while alone; auto FIGHT ON when a peer joins.</p>
           </button>
         </div>
         <div class="field-row" style="margin-top:16px">
@@ -581,8 +598,8 @@ export class UI {
       <div class="stat"><div class="k">Origin</div><div class="v mono">${data.spec.origin.lat.toFixed(4)}, ${data.spec.origin.lon.toFixed(4)}</div></div>
       <div class="stat"><div class="k">Tiles</div><div class="v mono">tm${data.spec.tileManifestVersion} · ${data.spec.stripRule} strip</div></div>
     `;
-    const sharedNote = data.spec.mode === 'shared'
-      ? 'Shared strip + tile manifest so hills align across clients. LOD0 height required before takeoff. '
+    const sharedNote = data.spec.mode === 'shared' || data.spec.mode === 'sortie'
+      ? 'Nearby pilots in this GPS cell auto-match (FIGHT ON). Shared strip + tile manifest so hills align. LOD0 height required before takeoff. '
       : '';
     note.textContent = data.spec.source === 'gps' && data.spec.gpsAccuracy != null
       ? `${sharedNote}GPS ±${Math.round(data.spec.gpsAccuracy)} m · denser USGS 3DEP height (~2 m near strip) · cell locks at takeoff. ${MAP_ATTRIBUTION}.`
@@ -738,8 +755,9 @@ export class UI {
         <div class="hud-value hud-phase" id="hud-phase">—</div>
         <div class="hud-label" style="margin-top:8px">Target</div>
         <div class="hud-value hud-range" id="hud-range">SKY CLEAR</div>
-        <div class="hud-label" style="margin-top:8px">Victories · Accuracy</div>
+        <div class="hud-label" style="margin-top:8px" id="hud-score-label">Victories · Accuracy</div>
         <div class="hud-value" id="hud-enemies">0 · —</div>
+        <div class="hud-scoreboard hidden" id="hud-scoreboard" aria-live="polite"></div>
       </div>
       <div class="hud-corner hud-bl">
         <div class="hud-label">Throttle</div>
@@ -1177,7 +1195,26 @@ export class UI {
     const accuracyText = data.accuracy == null
       ? '—'
       : `${Math.round(data.accuracy * 100)}%`;
-    set('hud-enemies', `${data.kills} · ${accuracyText}`);
+    const scoreLabel = this.hud.querySelector('#hud-score-label');
+    const board = this.hud.querySelector('#hud-scoreboard') as HTMLElement | null;
+    if (data.scores && data.scores.length > 0) {
+      if (scoreLabel) scoreLabel.textContent = 'Score';
+      set('hud-enemies', `${data.score}`);
+      if (board) {
+        board.classList.remove('hidden');
+        board.innerHTML = data.scores.slice(0, 4).map((row) => {
+          const tag = row.you ? 'YOU' : escapeHud(row.name).slice(0, 10);
+          return `<div class="hud-score-row${row.you ? ' you' : ''}"><span>${tag}</span><span>${row.score}</span></div>`;
+        }).join('');
+      }
+    } else {
+      if (scoreLabel) scoreLabel.textContent = 'Victories · Accuracy';
+      set('hud-enemies', `${data.kills} · ${accuracyText}`);
+      if (board) {
+        board.classList.add('hidden');
+        board.innerHTML = '';
+      }
+    }
     set('hud-ammo', `${data.ammo}`);
     set('hud-heading', `${Math.round(((data.heading % 360) + 360) % 360)}°`);
 
@@ -1291,6 +1328,18 @@ export class UI {
     const adviceNote = data.landingAdvice && data.won
       ? `<p class="debrief-advice"><span class="k">Landing</span> ${data.landingAdvice}</p>`
       : '';
+    const scoreboard = data.scores && data.scores.length > 0
+      ? `<div class="debrief-scoreboard">
+          <div class="k">Scoreboard</div>
+          ${data.scores.map((row) => `
+            <div class="debrief-score-row${row.you ? ' you' : ''}">
+              <span>${row.you ? 'You' : escapeHud(row.name)}</span>
+              <span>${row.score}</span>
+              <span class="muted">${row.kills}K · ${row.hits}H</span>
+            </div>
+          `).join('')}
+        </div>`
+      : `<div class="stat"><div class="k">Score</div><div class="v">${data.score}</div></div>`;
     panel.innerHTML = `
       <div class="eyebrow">${data.won ? 'Mission complete' : 'Sortie ended'}</div>
       <h1 class="title">${data.headline}</h1>
@@ -1308,6 +1357,7 @@ export class UI {
         <div class="stat"><div class="k">Accuracy</div><div class="v">${Math.round(data.accuracy * 100)}%</div></div>
         <div class="stat"><div class="k">Time</div><div class="v">${formatTime(data.time)}</div></div>
       </div>
+      ${scoreboard}
       <p class="pad-note">Xbox: A fly again · B main menu</p>
       <div class="btn-row">
         <button class="btn" id="again">Fly again</button>
@@ -1317,6 +1367,14 @@ export class UI {
     panel.querySelector('#again')?.addEventListener('click', onAgain);
     panel.querySelector('#menu')?.addEventListener('click', onMenu);
   }
+}
+
+function escapeHud(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 /** Tap-to-select for the copyable URL (iOS gives no text selection here). */

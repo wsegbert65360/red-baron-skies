@@ -22,6 +22,13 @@ export interface CellSessionOptions {
   relayUrl?: string | null;
   onPeers?: (peers: RemoteSnapshot[]) => void;
   onStatus?: (status: 'alone' | 'joined' | NetStatus, detail?: string) => void;
+  onHit?: (
+    attackerId: string,
+    targetId: string,
+    part?: string,
+    amount?: number,
+    killed?: boolean,
+  ) => void;
   onKill?: (attackerId: string, targetId: string, cause?: string) => void;
 }
 
@@ -42,6 +49,7 @@ export class CellSession {
         livery: opts.livery,
         onPeers: opts.onPeers,
         onStatus: opts.onStatus,
+        onHit: opts.onHit,
         onKill: opts.onKill,
       });
     } else {
@@ -52,6 +60,7 @@ export class CellSession {
         spawnPose: opts.spawnPose,
         onPeers: opts.onPeers,
         onStatus: opts.onStatus,
+        onHit: opts.onHit,
         onKill: opts.onKill,
       });
     }
@@ -74,9 +83,20 @@ export class CellSession {
     },
     fire: boolean,
     health: number,
+    scoreboard?: { score: number; kills: number; hits: number },
   ): void {
-    this.local?.sendPoseFromWorld(p, fire, health);
-    this.net?.sendPoseFromWorld(p, fire, health);
+    this.local?.sendPoseFromWorld(p, fire, health, scoreboard);
+    this.net?.sendPoseFromWorld(p, fire, health, scoreboard);
+  }
+
+  sendHit(
+    targetId: string,
+    part?: string,
+    amount?: number,
+    killed?: boolean,
+  ): void {
+    this.local?.sendHit(targetId, part, amount, killed);
+    this.net?.sendHit(targetId, part, amount, killed);
   }
 
   sendKill(targetId: string, cause = 'guns'): void {

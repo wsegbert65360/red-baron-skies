@@ -1,11 +1,21 @@
 import * as THREE from 'three';
 import { SKY, sunDirection, type Battlefield, type TerrainRenderer } from './terrain';
 import { Aircraft, LIVERIES, loadAircraftModel } from './aircraft';
-import { AIM_ASSIST_RANGE, BULLET_LIFE, CombatSystem, gunIntercept, type CombatTarget, type HitEvent } from './combat';
+import {
+  AIM_ASSIST_RANGE,
+  BULLET_LIFE,
+  CombatSystem,
+  applyDamage,
+  gunIntercept,
+  type CombatTarget,
+  type HitEvent,
+  type Part,
+} from './combat';
 import { Pilot } from './pilot';
 import { attitude, forward, measure } from './flight';
 import {
   ACE_SKILL,
+  DAMAGE,
   DEFEAT_SETTLE,
   DIFFICULTY,
   GUNS,
@@ -23,7 +33,7 @@ import {
 } from './config';
 import type { Input, InputState } from './input';
 import type { AudioEngine } from './audio';
-import type { HudData, HudPoint, Mode, UI } from './ui';
+import type { HudData, HudPoint, Mode, PlaneScoreRow as HudPlaneScore, UI } from './ui';
 import {
   assistFlare,
   landingAdvice,
@@ -50,6 +60,7 @@ import {
   NET_TICK_HZ,
   PEER_LIVERIES,
   RemotePilotRoster,
+  planeScore,
   type RemoteSnapshot,
 } from './net';
 import { WreckField } from './wreck';
@@ -320,6 +331,14 @@ export class Game {
     return this.mode === 'sortie' || this.mode === 'shared';
   }
 
+  /**
+   * Geographic cell presence: Sortie and Shared both join the GPS cell so a
+   * nearby pilot coming online auto-matches without a Shared toggle.
+   */
+  private cellMatchEnabled(): boolean {
+    return this.isCombatMode() && !!this.spec;
+  }
+
   toggleView(): void {
     this.cameraMode = this.cameraMode === 'chase' ? 'cockpit' : 'chase';
     this.chaseTarget = null;
@@ -404,16 +423,24 @@ export class Game {
 
     if (this.isCombatMode()) {
       this.phase = 'fight';
-      if (this.mode === 'shared') {
+      if (this.cellMatchEnabled()) {
         // AI fill only while alone; peers already in the cell → live PvP now.
         const already = this.net?.listPeers() ?? this.netPeers;
         if (already.length > 0) {
           this.handlePeerRoster(already);
         } else {
           this.spawnWave(0);
+          this.ui.toast(
+            this.mode === 'shared' ? 'Shared cell' : 'Wave 1 inbound',
+            this.mode === 'shared'
+              ? `${this.spec?.cellId ?? 'cell'} · waiting for nearby pilots`
+              : `${approachCallout(WAVES[0].approach)} · nearby pilots auto-match`,
+          );
         }
         const via = this.net?.transport === 'relay' ? 'relay' : 'LocalLoop (multi-tab)';
-        this.ui.toast('Shared cell', `${this.spec?.cellId ?? 'cell'} · ${via}`);
+        if (this.mode === 'shared' && already.length === 0) {
+          this.ui.toast('Cell open', `${this.spec?.cellId ?? 'cell'} · ${via}`);
+        }
         // LocalLoop hello is async — catch a peer that answered during spawnWave.
         queueMicrotask(() => this.reconcileSharedPeers());
       } else {
@@ -431,7 +458,7 @@ export class Game {
   }
 
   private beginNet(): void {
-    if (this.mode !== 'shared' || !this.spec || !this.model) return;
+    if (!this.cellMatchEnabled() || !this.spec || !this.model) return;
     this.remotes = new RemotePilotRoster(this.model, this.scene);
     const peerPaint = PEER_LIVERIES[Math.floor(Math.random() * PEER_LIVERIES.length)];
     this.lastPeerCount = 0;
@@ -468,8 +495,11 @@ export class Game {
           // Relay drop / disconnect: empty roster so AI fill can resume.
           if (this.netPeers.length > 0) this.handlePeerRoster([]);
         } else if (status !== 'joined' && detail) {
-          this.ui.toast('Shared cell', detail);
+          this.ui.toast('Cell', detail);
         }
+      },
+      onHit: (attackerId, targetId, part, amount, killed) => {
+        this.handleNetHit(attackerId, targetId, part, amount, killed);
       },
       onKill: (attackerId, targetId, cause) => {
         this.handleNetKill(attackerId, targetId, cause);
@@ -479,14 +509,15 @@ export class Game {
   }
 
   /**
-   * Shared cell roster: 2+ humans → end solo/AI immediately and fight live;
+   * Cell roster: 2+ humans → end solo/AI immediately and fight live;
    * back to alone → resume AI fill after a short delay. Works for LocalLoop
-   * and WebSocket relay (both funnel through CellSession.onPeers).
+   * and WebSocket relay (both funnel through CellSession.onPeers). Sortie and
+   * Shared both use this path for auto geographic matchmaking.
    */
   private handlePeerRoster(peers: RemoteSnapshot[]): void {
     this.netPeers = peers;
     this.remotes?.sync(peers);
-    if (this.mode !== 'shared' || this.phase === 'over') {
+    if (!this.cellMatchEnabled() || this.phase === 'over') {
       this.lastPeerCount = peers.length;
       return;
     }
@@ -517,7 +548,7 @@ export class Game {
 
   /** Pull CellSession roster if onPeers edge was missed (async LocalLoop hello). */
   private reconcileSharedPeers(): void {
-    if (this.mode !== 'shared' || this.phase === 'over' || !this.net) return;
+    if (!this.cellMatchEnabled() || this.phase === 'over' || !this.net) return;
     const live = this.net.listPeers();
     if (live.length === 0) return;
     if (this.lastPeerCount === 0 || this.enemies.length > 0 || this.netPeers.length !== live.length) {
@@ -568,7 +599,7 @@ export class Game {
 
   /** Prefer AI fill after peers drop back to a solo cell. */
   private resumeAiFill(): void {
-    if (this.mode !== 'shared' || this.phase === 'over' || this.netPeers.length > 0) return;
+    if (!this.cellMatchEnabled() || this.phase === 'over' || this.netPeers.length > 0) return;
     this.phase = 'fight';
     this.guidanceCooldown = 0;
     this.clearAiOpposition();
@@ -576,6 +607,60 @@ export class Game {
     this.ui.toast('Wave 1 inbound', `${approachCallout(WAVES[0].approach)} · AI fill`);
     this.pulseCamera(0.5, 0.65);
     this.audio.play('hit_confirm', 0.55, 0.85);
+  }
+
+  /**
+   * Shooter-authoritative hit: apply damage on the victim, keep local shooter
+   * feedback on the attacker's copy of the remote mesh.
+   */
+  private handleNetHit(
+    attackerId: string,
+    targetId: string,
+    part?: string,
+    amount?: number,
+    killed?: boolean,
+  ): void {
+    const selfId = this.net?.peerId;
+    if (!selfId) return;
+
+    if (targetId === selfId && this.player && !this.player.health.dead) {
+      const dealt = Math.max(1, amount ?? GUNS.damage);
+      const hitPart = (part && ['engine', 'pilot', 'leftWing', 'rightWing', 'tail', 'fuel'].includes(part)
+        ? part
+        : 'tail') as Part;
+      const outcome = applyDamage(this.player.health, hitPart, dealt, DAMAGE, Math.random());
+      this.audio.play('airframe_damage', 0.9);
+      this.ui.flashDamage();
+      this.shake = Math.max(this.shake, 0.45);
+      this.combat.burst(this.player.state.pos, outcome.broke !== null);
+      if (outcome.broke) {
+        this.ui.toast(`${outcome.broke.toUpperCase()} HIT`, 'Break and evade');
+      } else if (outcome.ignited) {
+        this.ui.toast('FIRE', 'Fuel tank burning');
+      } else {
+        this.ui.toast('Taking fire', 'A peer hit you');
+      }
+      if (killed || outcome.killed || this.player.health.dead) {
+        this.beginDefeat('YOU WERE SHOT DOWN', 'A peer shot you down.');
+      }
+      return;
+    }
+
+    // Spectator / third party: mirror damage onto the remote mesh we render.
+    if (attackerId !== selfId && targetId !== selfId) {
+      const remote = this.remotes?.get(targetId);
+      if (remote && !remote.dead) {
+        const dealt = Math.max(1, amount ?? GUNS.damage);
+        const hitPart = (part && ['engine', 'pilot', 'leftWing', 'rightWing', 'tail', 'fuel'].includes(part)
+          ? part
+          : 'tail') as Part;
+        applyDamage(remote.aircraft.health, hitPart, dealt, DAMAGE, Math.random());
+        this.combat.burst(remote.aircraft.state.pos, false);
+        if (killed || remote.aircraft.health.dead) {
+          this.remotes?.markDead(targetId);
+        }
+      }
+    }
   }
 
   private handleNetKill(attackerId: string, targetId: string, cause?: string): void {
@@ -1040,20 +1125,25 @@ export class Game {
       return;
     }
     const remote = this.remotes?.list().find((r) => r.aircraft.health === hit.target.health);
-    if (remote && !remote.dead && (hit.outcome.killed || hit.target.health.dead)) {
-      remote.dead = true;
-      remote.aircraft.health.dead = true;
-      this.kills += 1;
-      this.noteHitConfirm(true);
-      if (this.selectedTarget === remote.aircraft) this.selectedTarget = null;
-      this.audio.playAt('crash', remote.aircraft.state.pos, ear, 1);
-      this.audio.pulseRumble(2, 0.18, 0.38, 0.11);
-      this.combat.burst(remote.aircraft.state.pos, true);
-      this.wrecks.spawn(remote.aircraft, 'structure');
-      this.pulseCamera(0.95, 1.1);
-      this.shake = Math.max(this.shake, 0.55);
-      this.ui.toast('Peer down', `${remote.name} · ${this.kills} ${this.kills === 1 ? 'kill' : 'kills'}`);
-      this.net?.sendKill(remote.id, 'guns');
+    if (remote && !remote.dead) {
+      const killed = hit.outcome.killed || hit.target.health.dead;
+      // Shooter-authoritative: tell the peer (and relays) so their airframe takes it.
+      this.net?.sendHit(remote.id, hit.part, GUNS.damage, killed);
+      if (killed) {
+        remote.dead = true;
+        remote.aircraft.health.dead = true;
+        this.kills += 1;
+        this.noteHitConfirm(true);
+        if (this.selectedTarget === remote.aircraft) this.selectedTarget = null;
+        this.audio.playAt('crash', remote.aircraft.state.pos, ear, 1);
+        this.audio.pulseRumble(2, 0.18, 0.38, 0.11);
+        this.combat.burst(remote.aircraft.state.pos, true);
+        this.wrecks.spawn(remote.aircraft, 'structure');
+        this.pulseCamera(0.95, 1.1);
+        this.shake = Math.max(this.shake, 0.55);
+        this.ui.toast('Peer down', `${remote.name} · score ${planeScore(this.kills, this.hits)}`);
+        this.net?.sendKill(remote.id, 'guns');
+      }
     }
   };
 
@@ -1091,8 +1181,8 @@ export class Game {
 
   private tickNet(dt: number, player: Aircraft, fire: boolean): void {
     if (!this.net) return;
-    // Shared LocalLoop: hello/pose can land between frames — force FIGHT ON.
-    if (this.mode === 'shared') this.reconcileSharedPeers();
+    // LocalLoop hello/pose can land between frames — force FIGHT ON.
+    if (this.cellMatchEnabled()) this.reconcileSharedPeers();
     this.netAcc += dt;
     const interval = 1 / NET_TICK_HZ;
     if (this.netAcc >= interval) {
@@ -1112,17 +1202,24 @@ export class Game {
         },
         fire && !player.health.dead,
         player.health.dead ? 0 : player.health.structuralIntegrity(),
+        {
+          score: planeScore(this.kills, this.hits),
+          kills: this.kills,
+          hits: this.hits,
+        },
       );
     }
 
-    // Drive remote Dr.I meshes + rising-edge gun bursts from peers.
-    const firing = this.remotes?.tick(this.netPeers, dt) ?? [];
+    // Drive remote Dr.I meshes + held-fire gun cadence from peers.
+    const firing = this.remotes?.tick(this.netPeers, dt, GUNS.roundsPerSecond) ?? [];
     this.remoteGunCooldown = Math.max(0, this.remoteGunCooldown - dt);
     for (const remote of firing) {
       if (remote.dead || remote.spawnGuard > 0) continue;
-      this.combat.fireFrom(remote.aircraft.state, 'enemy', 2, undefined, {
+      // Visual tracers only — damage is shooter-authoritative over hit messages.
+      this.combat.fireFrom(remote.aircraft.state, 'enemy', 1, undefined, {
         aimAssist: false,
         damageScale: 1,
+        harmless: true,
       });
       if (this.remoteGunCooldown <= 0) {
         this.remoteGunCooldown = GUNS.reportInterval;
@@ -1316,6 +1413,8 @@ export class Game {
     const player = this.player;
     const model = this.model;
     if (!player || !model) return;
+    // Auto-match peers already in the cell — do not stack AI on top.
+    if (this.cellMatchEnabled() && this.netPeers.length > 0) return;
     const def = WAVES[index % WAVES.length] ?? WAVES[0];
     const fwd = forward(player.state).clone();
     fwd.y = 0;
@@ -1386,8 +1485,8 @@ export class Game {
 
   private updateWaves(dt: number): void {
     if (this.phase === 'over' || this.phase === 'practice') return;
-    // Shared with peers (or waiting to refill): humans are the opposition / hold AI.
-    if (this.mode === 'shared' && (this.netPeers.length > 0 || this.aiFillResumeAt > 0)) return;
+    // Cell with peers (or waiting to refill): humans are the opposition / hold AI.
+    if (this.cellMatchEnabled() && (this.netPeers.length > 0 || this.aiFillResumeAt > 0)) return;
     if (this.enemies.some((e) => !e.dead)) return;
     if (this.remotes?.list().some((r) => !r.dead)) return;
 
@@ -1404,8 +1503,8 @@ export class Game {
     }
 
     if (this.phase === 'fight') {
-      // In shared solo-fill, clear sky still sends you home; with peers, stay fighting.
-      if (this.mode === 'shared' && this.netPeers.length > 0) return;
+      // Solo-fill clear sky still sends you home; with peers, stay fighting.
+      if (this.cellMatchEnabled() && this.netPeers.length > 0) return;
       this.phase = 'rtb';
       this.guidanceCooldown = 0.5;
       this.audio.play('hit_confirm', 0.9);
@@ -1610,15 +1709,37 @@ export class Game {
 
   private combatPhaseLine(liveEnemies: number): string {
     if (this.phase === 'rtb') return 'RETURN TO WINDSOR';
-    if (this.mode === 'shared') {
-      return this.netPeers.length > 0 ? 'FIGHT ON' : 'SHARED · AI FILL';
-    }
+    if (this.cellMatchEnabled() && this.netPeers.length > 0) return 'FIGHT ON';
+    if (this.cellMatchEnabled() && this.mode === 'shared') return 'SHARED · AI FILL';
     if (liveEnemies === 0 && this.waveIndex < WAVES.length - 1 && this.waveTimer > 0) {
       return `NEXT WAVE IN ${Math.ceil(this.waveTimer)}s`;
     }
     const wave = Math.min(this.waveIndex + 1, WAVES.length);
     const approach = WAVES[this.waveIndex] ? approachCallout(WAVES[this.waveIndex].approach) : '';
     return approach ? `WAVE ${wave} / ${WAVES.length} · ${approach}` : `WAVE ${wave} / ${WAVES.length}`;
+  }
+
+  /** Scoreboard for HUD / debrief — you + every live peer plane. */
+  private planeScores(): HudPlaneScore[] {
+    const rows: HudPlaneScore[] = [{
+      id: this.net?.peerId ?? 'you',
+      name: 'You',
+      kills: this.kills,
+      hits: this.hits,
+      score: planeScore(this.kills, this.hits),
+      you: true,
+    }];
+    for (const remote of this.remotes?.list() ?? []) {
+      rows.push({
+        id: remote.id,
+        name: remote.name || 'Pilot',
+        kills: remote.kills,
+        hits: remote.hits,
+        score: remote.score || planeScore(remote.kills, remote.hits),
+      });
+    }
+    rows.sort((a, b) => b.score - a.score || b.kills - a.kills);
+    return rows;
   }
 
   private updateHud(): void {
@@ -1745,6 +1866,10 @@ export class Game {
       combatRange = 'SKY CLEAR';
     }
 
+    const scores = this.cellMatchEnabled() && this.netPeers.length > 0
+      ? this.planeScores()
+      : null;
+
     this.ui.updateHud({
       speed: instruments.speed,
       altitude: player.state.pos.y - this.heightAt(player.state.pos.x, player.state.pos.z),
@@ -1754,6 +1879,8 @@ export class Game {
       health: player.health.structuralIntegrity(),
       enemies: liveEnemies,
       kills: this.kills,
+      score: planeScore(this.kills, this.hits),
+      scores,
       accuracy: this.isCombatMode()
         ? (this.shots > 0 ? this.hits / this.shots : 0)
         : null,
@@ -1798,6 +1925,8 @@ export class Game {
         wave: combatWaves ? Math.min(this.waveIndex + 1, WAVES.length) : 0,
         waves: combatWaves ? WAVES.length : 0,
         landingAdvice: this.lastLandingAdvice,
+        score: planeScore(this.kills, this.hits),
+        scores: this.cellMatchEnabled() ? this.planeScores() : null,
       },
       () => {
         this.stop();

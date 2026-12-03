@@ -30,7 +30,24 @@ export interface QuantizedPose {
 
 export type ClientMessage =
   | { t: 'hello'; protocol: number; cellId: string; name: string; livery?: string }
-  | { t: 'pose'; seq: number; pose: QuantizedPose; fire: boolean; health: number }
+  | {
+    t: 'pose';
+    seq: number;
+    pose: QuantizedPose;
+    fire: boolean;
+    health: number;
+    /** Optional scoreboard fields (older peers ignore). */
+    score?: number;
+    kills?: number;
+    hits?: number;
+  }
+  | {
+    t: 'hit';
+    targetId: string;
+    part?: string;
+    amount?: number;
+    killed?: boolean;
+  }
   | { t: 'kill'; targetId: string; cause?: string }
   | { t: 'leave' }
   | { t: 'chat'; text: string }
@@ -41,6 +58,14 @@ export type ServerMessage =
   | { t: 'join'; peer: RemoteSnapshot }
   | { t: 'leave'; peerId: string }
   | { t: 'state'; seq: number; peers: RemoteSnapshot[] }
+  | {
+    t: 'hit';
+    attackerId: string;
+    targetId: string;
+    part?: string;
+    amount?: number;
+    killed?: boolean;
+  }
   | { t: 'kill'; attackerId: string; targetId: string; cause?: string }
   | { t: 'kick'; reason: string }
   | { t: 'error'; message: string };
@@ -55,6 +80,15 @@ export interface RemoteSnapshot {
   spawnGuard: number;
   /** Livery key for remote Dr.I paint (never raw GPS). */
   livery?: string;
+  /** Peer-advertised scoreboard (kills×100 + hits×10). */
+  score?: number;
+  kills?: number;
+  hits?: number;
+}
+
+/** Sortie score: each kill 100, each confirmed hit 10. */
+export function planeScore(kills: number, hits: number): number {
+  return Math.max(0, kills) * 100 + Math.max(0, hits) * 10;
 }
 
 export function quantizePose(p: {

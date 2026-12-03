@@ -434,6 +434,42 @@ h1.title em { color: var(--red-bright); font-style: normal; }
 .hud-label { font-size: 9px; letter-spacing: 0.22em; text-transform: uppercase; color: var(--hud-dim); }
 .hud-value { font-size: 22px; letter-spacing: 0.04em; line-height: 1.1; }
 .hud-value small { font-size: 11px; color: var(--hud-dim); }
+.hud-scoreboard {
+  margin-top: 8px;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--hud-dim);
+  text-align: right;
+}
+.hud-scoreboard.hidden { display: none; }
+.hud-score-row {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  line-height: 1.35;
+}
+.hud-score-row.you { color: var(--hud); }
+.debrief-scoreboard {
+  margin: 12px 0 4px;
+  display: grid;
+  gap: 6px;
+}
+.debrief-scoreboard > .k {
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  opacity: 0.7;
+}
+.debrief-score-row {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: 12px;
+  align-items: baseline;
+  font-family: var(--mono);
+  font-size: 15px;
+}
+.debrief-score-row.you { color: var(--brass, #c4a35a); }
+.debrief-score-row .muted { opacity: 0.65; font-size: 12px; }
 .guns-status {
   margin-top: 6px;
   font-size: 11px;

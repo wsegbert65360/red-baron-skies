@@ -181,9 +181,9 @@ async function boot(): Promise<void> {
     // Lock strip pose from the current (or upcoming) world after rebuild.
     lockedSpec = spec;
 
-    const pilotsLabel = choice.mode === 'shared'
-      ? '2–4 pilots (AI fill when alone)'
-      : '1 pilot · AI opposition';
+    const pilotsLabel = choice.mode === 'shared' || choice.mode === 'sortie'
+      ? '1–4 pilots · nearby GPS cell auto-match'
+      : '1 pilot · practice';
 
     ui.showBriefing(
       { spec, difficulty: choice.difficulty, pilotsLabel },
@@ -234,7 +234,8 @@ async function boot(): Promise<void> {
 
     try {
       const cell = spec.origin;
-      const sharedCell = choice.mode === 'shared';
+      // Sortie also joins the GPS cell, so disable per-device height bias like Shared.
+      const sharedCell = choice.mode === 'shared' || choice.mode === 'sortie';
       // Shared cells: no per-device GPS height bias — peers share absolute 3DEP.
       const gpsAlt = !sharedCell && choice.source === 'gps' ? choice.gpsAltitude : null;
       const gpsAltAcc = !sharedCell && choice.source === 'gps' ? choice.gpsAltitudeAccuracy : null;

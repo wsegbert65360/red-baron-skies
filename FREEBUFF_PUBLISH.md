@@ -19,12 +19,12 @@ Site already live:
 - Production: https://red-baron-skies-h3dt33.freebuff.site/
 - `siteId`: see `freebuff-site.json`
 
-**Desktop redeploy is required** after the two-tab FIGHT ON fix (LocalLoop hello ACK). Deploy branch: local **`main`**. Expected JS: `assets/index-Bd5db5Xo.js`.
+**Desktop redeploy is required** after auto GPS match + MP damage/score. Deploy branch: local **`main`**. Expected JS: `assets/index-Bv9WQJbA.js`.
 
 1. `npm run build` in `web/` (already green on `main`)
 2. Freebuff Desktop → **Red Baron Skies** → Chat mode
 3. `sites_deploy` with `manifestPath` = `D:\projects\Red Baron Skies\web\sites-deploy.json`, environment `production` (and `preview` if you use it)
-4. Hard-refresh https://red-baron-skies-h3dt33.freebuff.site/ — HTML must reference `assets/index-Bd5db5Xo.js` (or newer hash if rebuilt); two Shared tabs same cell should toast **FIGHT ON** and clear AI
+4. Hard-refresh https://red-baron-skies-h3dt33.freebuff.site/ — HTML must reference `assets/index-Bv9WQJbA.js` (or newer hash if rebuilt); two **Sortie** (or Shared) tabs same cell should toast **FIGHT ON**, deal bullet damage, and show per-plane scores
 
 No environment variables in Freebuff Sites. Never store the Sites UUID in `.freebuff/project-id`.
 
@@ -33,9 +33,9 @@ No environment variables in Freebuff Sites. Never store the Sites UUID in `.free
 ### A. LocalLoop (no relay) — two tabs, same browser
 
 1. Open production (or `npm run preview`) twice as tabs **same origin** (not preview+prod, not Chrome+Edge).
-2. Both: **Shared** (not Sortie) → same place (Windsor or same GPS/pin) → Take off.
+2. Both: **Sortie** (default) or Shared → same place (Windsor or same GPS/pin) → Take off. No Shared toggle required.
 3. First tab’s AI fill ends; both show **FIGHT ON**; other pilot is a full Dr.I (tan/olive/…), not a stub.
-4. Pose / guns / kills sync over `BroadcastChannel` (`cellId` must match).
+4. Pose / guns / **hit damage** / kills / scores sync over `BroadcastChannel` (`cellId` must match).
 
 Local player stays **crimson** (`LIVERIES.player` / `red_player`).
 
