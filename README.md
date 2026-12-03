@@ -101,6 +101,15 @@ tunnel process.
 
 Touch / coarse pointers also get a large on-screen **FIRE**, plus **THR±** and **LEVEL**.
 
+## Built with Freebuff
+
+Made with [Freebuff](https://freebuff.com) — the free coding agent — and published on Freebuff Sites.
+
+- **Play:** [red-baron-skies-h3dt33.freebuff.site](https://red-baron-skies-h3dt33.freebuff.site) · **Source:** [github.com/wsegbert65360/red-baron-skies](https://github.com/wsegbert65360/red-baron-skies)
+- [freebuff.com](https://freebuff.com) — the free coding agent (desktop for Mac / Windows / Linux) that built this game
+- [freebuff.com/website-builder](https://freebuff.com/website-builder) — free hosting, sign-in and database for web games and sites like this one
+- [freebuff.com/cli](https://freebuff.com/cli) — the same agent on the command line, for programs, scripts and automation
+
 ## Notes
 
 - Sortie starts airborne; takeoff/landing practice use a light ground-roll model.
