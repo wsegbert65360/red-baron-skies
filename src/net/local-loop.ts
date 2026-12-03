@@ -30,6 +30,19 @@ interface PoseFrame {
   health: number;
   spawnGuard: number;
   livery: string;
+  score?: number;
+  kills?: number;
+  hits?: number;
+}
+
+interface HitFrame {
+  kind: 'hit';
+  cellId: string;
+  attackerId: string;
+  targetId: string;
+  part?: string;
+  amount?: number;
+  killed?: boolean;
 }
 
 interface KillFrame {
@@ -46,7 +59,7 @@ interface LeaveFrame {
   id: string;
 }
 
-type Frame = HelloFrame | PoseFrame | KillFrame | LeaveFrame;
+type Frame = HelloFrame | PoseFrame | HitFrame | KillFrame | LeaveFrame;
 
 export interface SpawnPose {
   x: number; y: number; z: number;
@@ -66,6 +79,13 @@ export interface LocalLoopOptions {
   spawnPose?: SpawnPose;
   onPeers?: (peers: RemoteSnapshot[]) => void;
   onStatus?: (status: 'alone' | 'joined', detail?: string) => void;
+  onHit?: (
+    attackerId: string,
+    targetId: string,
+    part?: string,
+    amount?: number,
+    killed?: boolean,
+  ) => void;
   onKill?: (attackerId: string, targetId: string, cause?: string) => void;
 }
 
@@ -80,6 +100,7 @@ export class LocalLoop {
   private peers = new Map<string, RemoteSnapshot>();
   private onPeers?: (peers: RemoteSnapshot[]) => void;
   private onStatus?: (status: 'alone' | 'joined', detail?: string) => void;
+  private onHit?: LocalLoopOptions['onHit'];
   private onKill?: (attackerId: string, targetId: string, cause?: string) => void;
   private alive = false;
 
@@ -93,6 +114,7 @@ export class LocalLoop {
       : quantizePose({ x: 0, y: 80, z: 0, yaw: 0, pitch: 0, roll: 0, vx: 0, vy: 0, vz: 0 });
     this.onPeers = opts.onPeers;
     this.onStatus = opts.onStatus;
+    this.onHit = opts.onHit;
     this.onKill = opts.onKill;
     if (typeof BroadcastChannel === 'undefined') {
       this.channel = null;
@@ -129,6 +151,7 @@ export class LocalLoop {
     },
     fire: boolean,
     health: number,
+    scoreboard?: { score: number; kills: number; hits: number },
   ): void {
     if (!this.alive) return;
     this.broadcast({
@@ -141,6 +164,27 @@ export class LocalLoop {
       health,
       spawnGuard: 0,
       livery: this.livery,
+      score: scoreboard?.score,
+      kills: scoreboard?.kills,
+      hits: scoreboard?.hits,
+    });
+  }
+
+  sendHit(
+    targetId: string,
+    part?: string,
+    amount?: number,
+    killed?: boolean,
+  ): void {
+    if (!this.alive) return;
+    this.broadcast({
+      kind: 'hit',
+      cellId: this.cellId,
+      attackerId: this.id,
+      targetId,
+      part,
+      amount,
+      killed,
     });
   }
 
@@ -205,8 +249,21 @@ export class LocalLoop {
         health: frame.health,
         spawnGuard: frame.spawnGuard,
         livery: frame.livery,
+        score: frame.score,
+        kills: frame.kills,
+        hits: frame.hits,
       });
       this.emitPeers();
+      return;
+    }
+    if (frame.kind === 'hit' && frame.attackerId !== this.id) {
+      this.onHit?.(
+        frame.attackerId,
+        frame.targetId,
+        frame.part,
+        frame.amount,
+        frame.killed,
+      );
       return;
     }
     if (frame.kind === 'kill' && frame.attackerId !== this.id) {

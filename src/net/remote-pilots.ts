@@ -11,10 +11,15 @@ export interface RemotePilot {
   name: string;
   aircraft: Aircraft;
   dead: boolean;
-  /** Rising edge of remote fire for muzzle bursts. */
+  /** Rising edge of remote fire for muzzle audio. */
   wasFiring: boolean;
+  /** Accumulator so held fire keeps spawning rounds at gun cadence. */
+  fireAcc: number;
   spawnGuard: number;
   liveryKey: string;
+  score: number;
+  kills: number;
+  hits: number;
 }
 
 function liveryForKey(key: string | undefined, slot: number): Livery {
@@ -84,13 +89,22 @@ export class RemotePilotRoster {
           aircraft,
           dead: snap.health <= 0,
           wasFiring: false,
+          fireAcc: 0,
           spawnGuard: snap.spawnGuard,
           liveryKey,
+          score: snap.score ?? 0,
+          kills: snap.kills ?? 0,
+          hits: snap.hits ?? 0,
         };
         this.remotes.set(snap.id, remote);
       } else {
         remote.name = snap.name;
-        remote.spawnGuard = snap.spawnGuard;
+        // Prefer live snap, but always decay locally so unposed hellos
+        // (spawnGuard: 8) do not stay invulnerable forever.
+        remote.spawnGuard = Math.max(0, Math.min(remote.spawnGuard, snap.spawnGuard));
+        if (snap.score != null) remote.score = snap.score;
+        if (snap.kills != null) remote.kills = snap.kills;
+        if (snap.hits != null) remote.hits = snap.hits;
         if (snap.health <= 0 && !remote.dead) {
           remote.dead = true;
           remote.aircraft.health.dead = true;
@@ -102,22 +116,41 @@ export class RemotePilotRoster {
     }
   }
 
-  /** Pose + fire edge detection each sim tick. */
-  tick(peers: RemoteSnapshot[], dt: number): RemotePilot[] {
+  /**
+   * Pose + held-fire gun cadence each sim tick.
+   * Returns remotes that should spawn rounds this step (not rising-edge only).
+   */
+  tick(peers: RemoteSnapshot[], dt: number, roundsPerSecond = 20): RemotePilot[] {
     const firing: RemotePilot[] = [];
     const byId = new Map(peers.map((p) => [p.id, p]));
+    const interval = 1 / Math.max(1, roundsPerSecond);
     for (const remote of this.remotes.values()) {
       const snap = byId.get(remote.id);
       if (!snap || remote.dead) continue;
-      remote.spawnGuard = snap.spawnGuard;
+      remote.spawnGuard = Math.max(0, Math.min(remote.spawnGuard, snap.spawnGuard) - dt);
+      if (snap.score != null) remote.score = snap.score;
+      if (snap.kills != null) remote.kills = snap.kills;
+      if (snap.hits != null) remote.hits = snap.hits;
       applySnapshotPose(remote.aircraft, snap, dt);
       if (snap.health <= 0) {
         remote.dead = true;
         remote.aircraft.health.dead = true;
+        remote.fireAcc = 0;
+        remote.wasFiring = false;
         continue;
       }
-      const nowFire = !!snap.fire && snap.spawnGuard <= 0;
-      if (nowFire && !remote.wasFiring) firing.push(remote);
+      const nowFire = !!snap.fire && remote.spawnGuard <= 0;
+      if (nowFire) {
+        // Rising edge primes a first burst immediately; hold keeps cadence.
+        if (!remote.wasFiring) remote.fireAcc = interval;
+        else remote.fireAcc += dt;
+        while (remote.fireAcc >= interval) {
+          remote.fireAcc -= interval;
+          firing.push(remote);
+        }
+      } else {
+        remote.fireAcc = 0;
+      }
       remote.wasFiring = nowFire;
     }
     return firing;

@@ -120,10 +120,27 @@ wss.on('connection', (ws, req) => {
       peer.fire = !!msg.fire;
       peer.health = Number(msg.health) || 0;
       peer.spawnGuard = Math.max(0, peer.spawnGuard - 0.05);
+      if (Number.isFinite(msg.score)) peer.score = Number(msg.score);
+      if (Number.isFinite(msg.kills)) peer.kills = Number(msg.kills);
+      if (Number.isFinite(msg.hits)) peer.hits = Number(msg.hits);
       broadcast(room, peerId, {
         t: 'state',
         seq: msg.seq || 0,
         peers: [snapshot(peer)],
+      });
+      return;
+    }
+    if (msg.t === 'hit') {
+      if (!room.has(peerId)) return;
+      const targetId = String(msg.targetId || '');
+      if (!targetId) return;
+      broadcast(room, peerId, {
+        t: 'hit',
+        attackerId: peerId,
+        targetId,
+        part: typeof msg.part === 'string' ? msg.part.slice(0, 16) : undefined,
+        amount: Number.isFinite(msg.amount) ? Number(msg.amount) : undefined,
+        killed: !!msg.killed,
       });
       return;
     }
@@ -160,6 +177,9 @@ function snapshot(peer) {
     health: peer.health,
     spawnGuard: peer.spawnGuard,
     livery: peer.livery,
+    score: peer.score,
+    kills: peer.kills,
+    hits: peer.hits,
   };
 }
 

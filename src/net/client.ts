@@ -20,6 +20,13 @@ export interface NetClientOptions {
   onPeers?: (peers: RemoteSnapshot[]) => void;
   onStatus?: (status: NetStatus, detail?: string) => void;
   onMessage?: (msg: ServerMessage) => void;
+  onHit?: (
+    attackerId: string,
+    targetId: string,
+    part?: string,
+    amount?: number,
+    killed?: boolean,
+  ) => void;
   onKill?: (attackerId: string, targetId: string, cause?: string) => void;
 }
 
@@ -93,9 +100,23 @@ export class NetClient {
   }
 
   /** Push local pose at ~NET_TICK_HZ from the game loop. */
-  sendPose(pose: QuantizedPose, fire: boolean, health: number): void {
+  sendPose(
+    pose: QuantizedPose,
+    fire: boolean,
+    health: number,
+    scoreboard?: { score: number; kills: number; hits: number },
+  ): void {
     this.seq += 1;
-    this.send({ t: 'pose', seq: this.seq, pose, fire, health });
+    this.send({
+      t: 'pose',
+      seq: this.seq,
+      pose,
+      fire,
+      health,
+      score: scoreboard?.score,
+      kills: scoreboard?.kills,
+      hits: scoreboard?.hits,
+    });
   }
 
   sendPoseFromWorld(
@@ -106,8 +127,18 @@ export class NetClient {
     },
     fire: boolean,
     health: number,
+    scoreboard?: { score: number; kills: number; hits: number },
   ): void {
-    this.sendPose(quantizePose(p), fire, health);
+    this.sendPose(quantizePose(p), fire, health, scoreboard);
+  }
+
+  sendHit(
+    targetId: string,
+    part?: string,
+    amount?: number,
+    killed?: boolean,
+  ): void {
+    this.send({ t: 'hit', targetId, part, amount, killed });
   }
 
   sendKill(targetId: string, cause = 'guns'): void {
@@ -155,8 +186,25 @@ export class NetClient {
         this.opts.onPeers?.(this.listPeers());
         break;
       case 'state':
-        for (const p of msg.peers) this.peers.set(p.id, p);
+        for (const p of msg.peers) {
+          const prior = this.peers.get(p.id);
+          this.peers.set(p.id, {
+            ...p,
+            score: p.score ?? prior?.score,
+            kills: p.kills ?? prior?.kills,
+            hits: p.hits ?? prior?.hits,
+          });
+        }
         this.opts.onPeers?.(this.listPeers());
+        break;
+      case 'hit':
+        this.opts.onHit?.(
+          msg.attackerId,
+          msg.targetId,
+          msg.part,
+          msg.amount,
+          msg.killed,
+        );
         break;
       case 'kill':
         this.opts.onKill?.(msg.attackerId, msg.targetId, msg.cause);

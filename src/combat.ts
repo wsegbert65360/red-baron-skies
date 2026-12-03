@@ -336,6 +336,8 @@ interface Bullet {
   tracer: boolean;
   /** Multiplier applied on hit (enemy→player difficulty damage_scale). */
   damageScale: number;
+  /** Visual-only (remote peer tracers); hit authority travels on the wire. */
+  harmless: boolean;
 }
 
 export interface CombatTarget {
@@ -589,7 +591,13 @@ export class CombatSystem {
     faction: Faction,
     shots: number,
     assistTarget?: RigidState,
-    opts: { damageScale?: number; startRound?: number; aimAssist?: boolean } = {},
+    opts: {
+      damageScale?: number;
+      startRound?: number;
+      aimAssist?: boolean;
+      /** Peer muzzle flashes — no local hit authority (wire carries hits). */
+      harmless?: boolean;
+    } = {},
   ): void {
     const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(state.orientation);
     const aim = state.pos.clone().addScaledVector(forward, this.params.convergence);
@@ -603,6 +611,7 @@ export class CombatSystem {
       assistedAim.y += MUZZLE_HEIGHT + 0.5 * 9.81 * intercept.time * intercept.time;
     }
     const damageScale = opts.damageScale ?? 1;
+    const harmless = !!opts.harmless;
     const every = Math.max(1, this.params.tracerEvery | 0);
     let round = opts.startRound ?? 0;
     for (let i = 0; i < shots; i++) {
@@ -628,6 +637,7 @@ export class CombatSystem {
         faction,
         tracer: round % every === 0,
         damageScale,
+        harmless,
       });
     }
   }
@@ -683,10 +693,12 @@ export class CombatSystem {
         continue;
       }
 
-      const hit = this.hitTest(bullet, targets);
-      if (hit) {
-        onHit(hit);
-        continue;
+      if (!bullet.harmless) {
+        const hit = this.hitTest(bullet, targets);
+        if (hit) {
+          onHit(hit);
+          continue;
+        }
       }
 
       survivors.push(bullet);
