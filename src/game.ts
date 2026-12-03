@@ -36,6 +36,7 @@ import type { AudioEngine } from './audio';
 import type { HudData, HudPoint, Mode, PlaneScoreRow as HudPlaneScore, UI } from './ui';
 import {
   assistFlare,
+  CONTACT_MARGIN,
   landingAdvice,
   plantTouchdown,
   rolloutAdvice,
@@ -44,7 +45,6 @@ import {
   WHEEL_CLEARANCE,
   groundPitch,
   forwardOnGround,
-  readApproach,
 } from './landing';
 import { cloneSettings, type GameSettings } from './settings';
 import {
@@ -87,11 +87,13 @@ const MAX_STEPS = 12;
 const TARGET_BOX_RANGE = 280;
 const COCKPIT_EYE = new THREE.Vector3(0, 1.91, 0.99);
 const COCKPIT_LOOK = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -0.30);
+const RUNWAY_GUIDE_HEIGHT = 44;
 
 interface Enemy {
   aircraft: Aircraft;
   pilot: Pilot;
   dead: boolean;
+  wheelsDown: boolean;
   wreck: number;
   smoke: number;
   settled: boolean;
@@ -172,6 +174,7 @@ export class Game {
   private playerGunReport = 0;
   private enemyGunReport = 0;
   private playerWreck = 0;
+  private playerWreckGrounded = false;
   private pendingDefeat: { headline: string; reason: string } | null = null;
   private lastLandingAdvice: string | null = null;
   /** Stable SelectedTarget — nearest until cycled (T / LS click). */
@@ -453,7 +456,7 @@ export class Game {
       this.ui.toast('Takeoff practice', 'Open throttle · climb clean');
     } else {
       this.phase = 'practice';
-      this.ui.toast('Landing practice', 'LAND AT BASE · stop on the strip');
+      this.ui.toast('Landing practice', 'Hold the centerline · stop on the strip');
     }
   }
 
@@ -693,22 +696,22 @@ export class Game {
 
     if (this.mode === 'landing') {
       const approach = this.battlefield.startPosition().clone();
-      approach.addScaledVector(dir, -275);
+      approach.addScaledVector(dir, -170);
       const ground = this.heightAt(approach.x, approach.z);
       approach.y = Math.max(ground + 20, strip.elevation + 28);
-      const noseDown = orientation.clone().multiply(
-        new THREE.Quaternion().setFromEuler(new THREE.Euler(-4 * Math.PI / 180, 0, 0)),
+      const approachAttitude = orientation.clone().multiply(
+        new THREE.Quaternion().setFromEuler(new THREE.Euler(4 * Math.PI / 180, 0, 0)),
       );
       this.player = new Aircraft(this.model, {
         faction: 'player',
         livery: LIVERIES.player,
         pos: approach,
-        velocity: dir.clone().multiplyScalar(31).add(new THREE.Vector3(0, -2.5, 0)),
-        orientation: noseDown,
+        velocity: dir.clone().multiplyScalar(38).setY(-2.5),
+        orientation: approachAttitude,
       });
       this.wheelsDown = false;
-      this.input.setThrottle(0.35);
-      this.lastInput.throttle = 0.35;
+      this.input.setThrottle(0);
+      this.lastInput.throttle = 0;
     } else if (this.mode === 'takeoff') {
       const start = this.battlefield.startPosition();
       start.y = this.heightAt(start.x, start.z) + WHEEL_CLEARANCE;
@@ -789,19 +792,18 @@ export class Game {
     const dt = Math.min(0.25, (now - this.last) / 1000);
     this.last = now;
 
-    if (!this.paused && this.phase !== 'over') {
-      this.accumulator += dt;
-      let steps = 0;
-      while (this.accumulator >= FIXED_DT && steps < MAX_STEPS) {
-        this.simulate(FIXED_DT);
-        this.accumulator -= FIXED_DT;
-        steps += 1;
-        if (this.debriefVisible) break;
-      }
-      if (steps === MAX_STEPS) this.accumulator = 0;
-    }
-
     try {
+      if (!this.paused && this.phase !== 'over') {
+        this.accumulator += dt;
+        let steps = 0;
+        while (this.accumulator >= FIXED_DT && steps < MAX_STEPS) {
+          this.simulate(FIXED_DT);
+          this.accumulator -= FIXED_DT;
+          steps += 1;
+          if (this.debriefVisible) break;
+        }
+        if (steps === MAX_STEPS) this.accumulator = 0;
+      }
       this.adaptive.sample(dt, this.settings.quality === 'auto');
       if (this.adaptive.consumeDirty()) {
         this.applyGraphics(resolveBudget(
@@ -858,8 +860,14 @@ export class Game {
       throttle: input.throttle,
     };
     if (this.settings.assists.stabilize && !this.wheelsDown) {
-      control.roll *= 0.92;
-      control.yaw *= 0.92;
+      const rate = player.state.angVel;
+      if (input.pitch === 0) {
+        control.pitch = THREE.MathUtils.clamp(-rate.x * 0.45, -0.25, 0.25);
+      }
+      if (input.roll === 0) {
+        const bank = attitude(player.state).bank;
+        control.roll = THREE.MathUtils.clamp(-bank * 0.65 + rate.z * 0.45, -0.35, 0.35);
+      }
     }
     if (
       this.settings.assists.flare
@@ -875,6 +883,7 @@ export class Game {
       player.step(control, dt);
     }
 
+    this.playerGunReport = Math.max(0, this.playerGunReport - dt);
     if (!player.health.dead && this.isCombatMode()) {
       const startRound = player.guns.rounds;
       const rounds = player.guns.update(dt, input.fire, {
@@ -882,13 +891,15 @@ export class Game {
         autoUnjam: this.settings.assists.autoUnjam,
       });
       if (rounds > 0) {
-        const aimAt = this.resolveSelected(player.state.pos, false)?.aircraft ?? null;
-        this.combat.fireFrom(player.state, 'player', rounds, aimAt?.state, {
+        const aimAt = this.settings.assists.aim
+          ? this.combat.findAssistTarget(player.state,
+            this.liveCandidates(player.state.pos).map(({ aircraft }) => aircraft.state))
+          : undefined;
+        this.combat.fireFrom(player.state, 'player', rounds, aimAt, {
           startRound,
           aimAssist: this.settings.assists.aim,
         });
         this.shots += rounds;
-        this.playerGunReport -= dt;
         if (this.playerGunReport <= 0) {
           this.playerGunReport = GUNS.reportInterval;
           this.audio.play('guns', 0.5, 0.95 + Math.random() * 0.1);
@@ -922,6 +933,15 @@ export class Game {
     for (const enemy of this.enemies) {
       if (enemy.dead) {
         this.fallWreck(enemy, dt);
+        continue;
+      }
+      if (enemy.wheelsDown) {
+        const plane = enemy.aircraft;
+        if (plane.state.vel.lengthSq() > 0) {
+          rollOnWheels(plane.state, { pitch: 0, roll: 0, yaw: 0, throttle: 0 },
+            plane.params, dt, this.heightAt);
+          plane.sync(dt);
+        }
         continue;
       }
       const eh = enemy.aircraft.health;
@@ -1005,7 +1025,7 @@ export class Game {
       },
     ];
     for (const enemy of this.enemies) {
-      if (enemy.dead) continue;
+      if (enemy.dead || enemy.wheelsDown) continue;
       targets.push({
         pos: enemy.aircraft.state.pos,
         orientation: enemy.aircraft.state.orientation,
@@ -1026,7 +1046,7 @@ export class Game {
     this.combat.step(dt, targets, this.heightAt, this.onHit);
     this.wrecks.update(dt, this.heightAt);
 
-    this.checkGround(dt);
+    this.checkGround();
     if (this.isCombatMode()) {
       this.tickAiFillResume();
       this.updateWaves(dt);
@@ -1285,8 +1305,9 @@ export class Game {
     if (player) {
       player.health.dead = true;
       this.playerWreck = 0;
+      this.playerWreckGrounded = this.wheelsDown;
+      this.playerSmoke = 0;
       this.wrecks.spawn(player, breakup);
-      this.combat.burst(player.state.pos, true);
       this.combat.burst(player.state.pos, true);
     }
     this.pendingDefeat = { headline, reason };
@@ -1302,37 +1323,59 @@ export class Game {
     this.playerWreck += dt;
     const state = player.state;
     this.wrecks.update(dt, this.heightAt);
-    if (!this.wheelsDown) {
+    this.combat.step(dt, [], this.heightAt, this.onHit);
+    if (!this.playerWreckGrounded) {
       state.vel.y -= 9.81 * dt;
       state.vel.multiplyScalar(1 - 0.2 * dt);
       state.pos.addScaledVector(state.vel, dt);
       state.orientation.multiply(
         new THREE.Quaternion().setFromEuler(new THREE.Euler(dt * 0.85, dt * 0.3, dt * 1.25)),
       );
-      player.sync(dt);
-      this.combat.smoke(state.pos, state.vel, true);
+      this.playerSmoke -= dt;
+      if (this.playerSmoke <= 0) {
+        this.playerSmoke = 0.05;
+        this.combat.smoke(state.pos, state.vel, true);
+      }
       const ground = this.heightAt(state.pos.x, state.pos.z);
       if (state.pos.y <= ground + 1.5) {
+        this.playerWreckGrounded = true;
         state.pos.y = ground + 0.5;
-        state.vel.multiplyScalar(0.3);
-        state.vel.y = 0;
-        this.combat.burst(state.pos, true);
+        state.vel.multiplyScalar(0.46).setY(0);
+        this.combat.impactDust(state.pos, state.vel);
         this.shake = Math.max(this.shake, 0.55);
       }
+      player.sync(dt);
+    } else if (state.vel.lengthSq() > 0.25) {
+      state.vel.multiplyScalar(Math.exp(-2.8 * dt)).setY(0);
+      state.pos.addScaledVector(state.vel, dt);
+      state.pos.y = this.heightAt(state.pos.x, state.pos.z) + 0.5;
+      state.angVel.set(0, 0, 0);
+      player.sync(dt);
+    } else {
+      state.vel.set(0, 0, 0);
     }
     if (this.playerWreck >= DEFEAT_SETTLE) {
       this.finish(false, pending.headline, pending.reason);
     }
   }
 
-  private checkGround(dt: number): void {
+  private checkGround(): void {
     const player = this.player;
     if (!player || this.phase === 'over' || this.pendingDefeat) return;
 
     for (const enemy of this.enemies) {
-      if (enemy.dead) continue;
-      const ep = enemy.aircraft.state.pos;
-      if (ep.y < this.heightAt(ep.x, ep.z) + 1.5) {
+      if (enemy.dead || enemy.wheelsDown) continue;
+      const { state, health } = enemy.aircraft;
+      const ground = this.heightAt(state.pos.x, state.pos.z);
+      const canLand = health.engineFailed() && !health.leftWingLost && !health.rightWingLost;
+      if (state.pos.y > ground + (canLand ? CONTACT_MARGIN : 1.5)) continue;
+      const onRunway = this.battlefield.isOnRunway(state.pos.x, state.pos.z, 24);
+      const slope = groundPitch(state.pos, forwardOnGround(attitude(state).heading), this.heightAt);
+      if (canLand && !landingAdvice(state, onRunway, slope)) {
+        const touch = plantTouchdown(state, ground, onRunway, this.heightAt);
+        enemy.wheelsDown = true;
+        this.audio.playAt('touchdown', state.pos, player.state.pos, 0.45 + touch.firmness * 0.5);
+      } else {
         this.killEnemy(enemy, 'crash');
       }
     }
@@ -1342,43 +1385,35 @@ export class Game {
     const pos = player.state.pos;
     const ground = this.heightAt(pos.x, pos.z);
     const agl = pos.y - ground;
-    if (agl > 2.5) return;
+    if (agl > CONTACT_MARGIN) return;
 
     const onRunway = this.battlefield.isOnRunway(pos.x, pos.z, 24);
     const fwd = forwardOnGround(attitude(player.state).heading);
     const slope = groundPitch(pos, fwd, this.heightAt);
-    const approach = readApproach(player.state, onRunway, slope);
-    const soft = approach.speed < 45 && Math.abs(attitude(player.state).bank) < 0.45;
     const advice = landingAdvice(player.state, onRunway, slope);
-    if (advice) this.lastLandingAdvice = advice;
+    const health = player.health;
+    const canLand = !health.dead && !health.leftWingLost && !health.rightWingLost;
 
-    if ((this.phase === 'rtb' || this.mode === 'landing') && onRunway && soft && !advice) {
+    if (canLand && !advice) {
       this.wheelsDown = true;
       const plant = plantTouchdown(player.state, ground, onRunway, this.heightAt);
       const volume = 0.45 + plant.firmness * 0.5;
       this.audio.play('touchdown', volume, 1.05 - plant.firmness * 0.15);
       this.ui.toast(
         plant.firmness > 0.55 ? 'Firm touchdown' : 'Touchdown',
-        'Roll out and stop on the strip',
+        onRunway ? 'Roll out and stop on the strip' : 'Keep straight during the rollout',
       );
       this.pulseCamera(0.28 + plant.firmness * 0.35, 0.35 + plant.firmness * 0.35);
       this.rolloutAdviceCooldown = 2.5;
       return;
     }
 
-    if (approach.speed > 45 || !soft || advice) {
-      this.beginDefeat(
-        advice ? 'LANDING MISSED' : 'YOU WERE SHOT DOWN',
-        advice ? advice : 'You flew into the ground.',
-        null,
-      );
-      return;
-    }
-
-    pos.y = ground + WHEEL_CLEARANCE;
-    player.state.vel.set(0, 0, 0);
-    player.state.angVel.set(0, 0, 0);
-    this.finish(false, 'FLIGHT ENDED', 'Your aircraft came to rest in a field.');
+    this.lastLandingAdvice = advice;
+    this.beginDefeat(
+      this.mode === 'landing' || this.phase === 'rtb' ? 'LANDING MISSED' : 'CRASH LANDING',
+      advice ?? 'The damaged aircraft could not land safely.',
+      null,
+    );
   }
 
   private checkPracticeSuccess(): void {
@@ -1394,16 +1429,16 @@ export class Game {
       return;
     }
 
-    if (this.mode === 'landing' || this.phase === 'rtb') {
-      const speed = player.state.vel.length();
-      const onRunway = this.battlefield.isOnRunway(player.state.pos.x, player.state.pos.z, 20);
-      if (this.wheelsDown && onRunway && speed < 2.5) {
-        if (this.mode === 'landing') {
-          this.finish(true, 'TOUCHDOWN', 'Rolled to a stop on the strip.');
-        } else {
-          this.finish(true, 'HOME SAFE', 'You cleared the skies and brought her home.');
-        }
-      }
+    if (!this.wheelsDown || player.state.vel.lengthSq() >= 0.75 ** 2) return;
+    const onRunway = this.battlefield.isOnRunway(player.state.pos.x, player.state.pos.z, 20);
+    if (onRunway && this.mode === 'landing') {
+      this.finish(true, 'TOUCHDOWN', 'Rolled to a stop on the strip.');
+    } else if (onRunway && this.phase === 'rtb') {
+      this.finish(true, 'HOME SAFE', 'You cleared the skies and brought her home.');
+    } else if (this.mode === 'landing') {
+      this.finish(false, 'OFF THE STRIP', 'You landed safely. Aim for the marked runway on the next approach.');
+    } else if (player.health.engineFailed()) {
+      this.finish(false, 'FORCED LANDING', 'You brought the aircraft to a stop after losing power.');
     }
   }
 
@@ -1456,7 +1491,7 @@ export class Game {
       if (toward.lengthSq() < 1) toward.copy(inbound);
       toward.normalize();
       const orientation = new THREE.Quaternion().setFromEuler(
-        new THREE.Euler(0, Math.atan2(toward.x, -toward.z), 0),
+        new THREE.Euler(0, -Math.atan2(toward.x, -toward.z), 0),
       );
       const velocity = toward.clone().multiplyScalar(WAVE_SPEED).add(new THREE.Vector3(0, climb, 0));
 
@@ -1473,6 +1508,7 @@ export class Game {
         aircraft,
         pilot: new Pilot(pilotForDifficulty(this.difficulty, waveSkill)),
         dead: false,
+        wheelsDown: false,
         wreck: 0,
         smoke: 0,
         settled: false,
@@ -1487,7 +1523,7 @@ export class Game {
     if (this.phase === 'over' || this.phase === 'practice') return;
     // Cell with peers (or waiting to refill): humans are the opposition / hold AI.
     if (this.cellMatchEnabled() && (this.netPeers.length > 0 || this.aiFillResumeAt > 0)) return;
-    if (this.enemies.some((e) => !e.dead)) return;
+    if (this.enemies.some((e) => !e.dead && !e.wheelsDown)) return;
     if (this.remotes?.list().some((r) => !r.dead)) return;
 
     if (this.waveIndex < WAVES.length - 1) {
@@ -1568,11 +1604,13 @@ export class Game {
       const right = new THREE.Vector3().crossVectors(worldUp, back).normalize();
       if (right.lengthSq() > 0) back.applyAxisAngle(right, this.orbitPitch);
       const lead = player.state.vel.clone().multiplyScalar(0.22);
-      const desired = player.state.pos.clone().add(lead)
+      const desired = player.state.pos.clone()
         .addScaledVector(back, 9.5 + 4.5 * fast + 3.5 * beat)
         .addScaledVector(up, 2.6 + 1.2 * beat);
       const target = player.state.pos.clone().add(lead).addScaledVector(fwd, 12).addScaledVector(up, 0.5);
-      if (!this.chaseTarget || this.camera.position.distanceToSquared(desired) > 22500) {
+      const cameraOffset = this.camera.position.clone().sub(player.state.pos);
+      if (!this.chaseTarget || cameraOffset.dot(back) < 3
+        || this.camera.position.distanceToSquared(desired) > 22500) {
         this.camera.position.copy(desired);
         this.chaseTarget = target;
       } else {
@@ -1666,7 +1704,7 @@ export class Game {
   private liveCandidates(from: THREE.Vector3): { aircraft: Aircraft; distanceSquared: number }[] {
     const candidates: { aircraft: Aircraft; distanceSquared: number }[] = [];
     for (const enemy of this.enemies) {
-      if (enemy.dead || enemy.aircraft.health.dead) continue;
+      if (enemy.dead || enemy.wheelsDown || enemy.aircraft.health.dead) continue;
       candidates.push({
         aircraft: enemy.aircraft,
         distanceSquared: enemy.aircraft.state.pos.distanceToSquared(from),
@@ -1708,7 +1746,7 @@ export class Game {
   }
 
   private combatPhaseLine(liveEnemies: number): string {
-    if (this.phase === 'rtb') return 'RETURN TO WINDSOR';
+    if (this.phase === 'rtb') return this.battlefield.windsor ? 'RETURN TO WINDSOR' : 'RETURN TO BASE';
     if (this.cellMatchEnabled() && this.netPeers.length > 0) return 'FIGHT ON';
     if (this.cellMatchEnabled() && this.mode === 'shared') return 'SHARED · AI FILL';
     if (liveEnemies === 0 && this.waveIndex < WAVES.length - 1 && this.waveTimer > 0) {
@@ -1785,20 +1823,20 @@ export class Game {
     const aim = sight && sight.z > -1 && sight.z < 1 && Math.abs(sight.x) < 1 && Math.abs(sight.y) < 1
       ? this.screenPoint(sight.x, sight.y)
       : null;
-    const showBase = this.phase === 'rtb' || this.mode === 'landing' || this.mode === 'takeoff';
-    this.runwayGuide.visible = showBase && this.mode !== 'takeoff';
+    this.runwayGuide.visible = !this.wheelsDown && (this.phase === 'rtb' || this.mode === 'landing');
     let runwayCue: HudData['runway'] = null;
     if (this.runwayGuide.visible) {
-      const runwayDistance = player.state.pos.distanceTo(this.runwayGuide.position);
+      const anchor = this.runwayGuide.position;
+      anchor.y = this.heightAt(anchor.x, anchor.z) + 0.5;
+      const runwayDistance = player.state.pos.distanceTo(anchor);
       const scale = THREE.MathUtils.clamp(runwayDistance / 320, 0.23, 1.2);
-      // Keep the chevron in view on short final while its mast stays anchored.
-      this.runwayGuide.scale.setScalar(scale);
-      // Screen-space pointer only when the strip is off the windshield (Bevy Pointer).
-      const projected = this.runwayGuide.position.clone().project(this.camera);
+      this.runwayGuide.getObjectByName('runway-symbol')?.scale.setScalar(scale);
+      const marker = anchor.clone().add(new THREE.Vector3(0, RUNWAY_GUIDE_HEIGHT, 0));
+      const projected = marker.clone().project(this.camera);
       const onScreen = projected.z > -1 && projected.z < 1
         && Math.abs(projected.x) < 0.88 && Math.abs(projected.y) < 0.80;
       if (!onScreen) {
-        const view = this.runwayGuide.position.clone().applyMatrix4(this.camera.matrixWorldInverse);
+        const view = marker.applyMatrix4(this.camera.matrixWorldInverse);
         const x = view.x / this.camera.aspect;
         const y = Math.abs(x) + Math.abs(view.y) < 0.01 ? -1 : view.y;
         const wide = this.canvas.clientWidth >= 700;
@@ -1815,8 +1853,8 @@ export class Game {
     if (this.phase === 'rtb') {
       const near = this.battlefield.isOnRunway(player.state.pos.x, player.state.pos.z, 120);
       guidance = near
-        ? 'LAND AT WINDSOR TO FINISH — STOP ON THE STRIP'
-        : 'RETURN TO WINDSOR — FOLLOW THE RUNWAY MARKER';
+        ? 'LAND AT BASE — STOP ON THE STRIP'
+        : 'RETURN TO BASE — FOLLOW THE RUNWAY MARKER';
     } else if (this.mode === 'landing') {
       guidance = 'LAND AT BASE — STOP ON THE STRIP TO END';
     } else if (this.mode === 'takeoff' && this.wheelsDown) {
@@ -1853,7 +1891,7 @@ export class Game {
       } else if (guns.ammo <= GUNS.ammo / 2 && guns.needsRearm()) {
         gunsStatus = 'LOW AMMO';
       } else if (this.phase === 'rtb') {
-        gunsStatus = 'LAND AT WINDSOR TO FINISH';
+        gunsStatus = 'LAND AT BASE TO FINISH';
       }
     }
 
@@ -1914,8 +1952,7 @@ export class Game {
         headline,
         reason,
         kills: this.kills,
-        // One-life web: a lost sortie counts as a single death; mid-sortie respawn deferred.
-        deaths: won ? 0 : 1,
+        deaths: player?.health.dead ? 1 : 0,
         hits: this.hits,
         shots: this.shots,
         accuracy,
@@ -1950,7 +1987,7 @@ function buildRunwayGuide(battlefield: Battlefield): THREE.Group {
   group.visible = false;
   const cyan = 0x78f0dc;
   const mast = new THREE.Line(
-    new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 44, 0)]),
+    new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, RUNWAY_GUIDE_HEIGHT, 0)]),
     new THREE.LineBasicMaterial({ color: cyan, transparent: true, opacity: 0.85, depthWrite: false, depthTest: false }),
   );
   mast.renderOrder = 5;
@@ -1966,14 +2003,17 @@ function buildRunwayGuide(battlefield: Battlefield): THREE.Group {
     new THREE.ShapeGeometry(arrow),
     new THREE.MeshBasicMaterial({ color: cyan, side: THREE.DoubleSide }),
   );
-  chevron.position.y = 44;
   const fin = new THREE.Mesh(
     new THREE.ConeGeometry(6, 13, 3),
     new THREE.MeshBasicMaterial({ color: cyan }),
   );
   fin.rotation.x = -Math.PI / 2;
-  fin.position.y = 53;
-  group.add(mast, chevron, fin);
+  fin.position.y = 9;
+  const symbol = new THREE.Group();
+  symbol.name = 'runway-symbol';
+  symbol.position.y = RUNWAY_GUIDE_HEIGHT;
+  symbol.add(chevron, fin);
+  group.add(mast, symbol);
   return group;
 }
 

@@ -30,8 +30,8 @@ function liveryForKey(key: string | undefined, slot: number): Livery {
 }
 
 function quatFromAttitude(yaw: number, pitch: number, roll: number): THREE.Quaternion {
-  // Matches flight attitude(): heading (Y), pitch (X), bank (Z) — YXZ.
-  return new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch, yaw, roll, 'YXZ'));
+  // Convert flight heading and bank back to Three.js axis rotations.
+  return new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch, -yaw, -roll, 'YXZ'));
 }
 
 /** Apply a quantized ENU pose onto an Aircraft rigid state + mesh. */

@@ -582,6 +582,33 @@ export class CombatSystem {
     return point;
   }
 
+  /** Find the live target whose intercept is closest to the gunsight. */
+  findAssistTarget(shooter: RigidState, candidates: readonly RigidState[]): RigidState | undefined {
+    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(shooter.orientation);
+    const muzzle = new THREE.Vector3(0, MUZZLE_HEIGHT, -MUZZLE_FORWARD)
+      .applyQuaternion(shooter.orientation).add(shooter.pos);
+    const aim = shooter.pos.clone().addScaledVector(forward, this.params.convergence);
+    const bore = aim.sub(muzzle).normalize();
+    let best: RigidState | undefined;
+    let bestDot = Math.cos(AIM_ASSIST_CONE);
+    for (const target of candidates) {
+      if (muzzle.distanceToSquared(target.pos) > AIM_ASSIST_RANGE ** 2) continue;
+      const desired = this.assistAim(shooter, target).sub(muzzle).normalize();
+      const dot = bore.dot(desired);
+      if (dot <= bestDot) continue;
+      bestDot = dot;
+      best = target;
+    }
+    return best;
+  }
+
+  private assistAim(shooter: RigidState, target: RigidState): THREE.Vector3 {
+    const intercept = gunIntercept(shooter, target);
+    const aim = intercept.impact.addScaledVector(shooter.vel, -intercept.time);
+    aim.y += MUZZLE_HEIGHT + 0.5 * 9.81 * intercept.time * intercept.time;
+    return aim;
+  }
+
   /**
    * Fire from both barrels toward the convergence point.
    * `damageScale` scales hits (enemy→player difficulty). `tracerEvery` gates draw.
@@ -606,9 +633,7 @@ export class CombatSystem {
     let assistedAim: THREE.Vector3 | undefined;
     // The native game corrects the direction at launch. Rounds then fly normally.
     if (target && state.pos.distanceToSquared(target.pos) <= (AIM_ASSIST_RANGE + MUZZLE_FORWARD + MUZZLE_HEIGHT) ** 2) {
-      const intercept = gunIntercept(state, target);
-      assistedAim = intercept.impact.addScaledVector(state.vel, -intercept.time);
-      assistedAim.y += MUZZLE_HEIGHT + 0.5 * 9.81 * intercept.time * intercept.time;
+      assistedAim = this.assistAim(state, target);
     }
     const damageScale = opts.damageScale ?? 1;
     const harmless = !!opts.harmless;
@@ -616,7 +641,7 @@ export class CombatSystem {
     let round = opts.startRound ?? 0;
     for (let i = 0; i < shots; i++) {
       round += 1;
-      const side = i % 2 === 0 ? 1 : -1;
+      const side = round % 2 === 1 ? 1 : -1;
       const muzzle = new THREE.Vector3(side * GUN_OFFSET, MUZZLE_HEIGHT, -MUZZLE_FORWARD)
         .applyQuaternion(state.orientation)
         .add(state.pos);
@@ -654,6 +679,7 @@ export class CombatSystem {
       const p1 = bullet.pos.clone().sub(target.pos).applyQuaternion(inv);
 
       for (const volume of VOLUMES) {
+        if (target.health.hp[volume.part] <= 0) continue;
         const { distance, along } = segmentDistance(p0, p1, volume.a, volume.b);
         if (distance <= volume.radius * HIT_RADIUS_SCALE
             && (!best || along < best.along || (along === best.along && distance < bestDistance))) {
@@ -756,6 +782,17 @@ export class CombatSystem {
           FIRE,
         );
       }
+    }
+  }
+
+  impactDust(point: THREE.Vector3, velocity: THREE.Vector3): void {
+    for (let i = 0; i < 12; i += 1) {
+      const drift = velocity.clone().multiplyScalar(0.12).add(new THREE.Vector3(
+        (Math.random() - 0.5) * 5,
+        0.5 + Math.random() * 3,
+        (Math.random() - 0.5) * 5,
+      ));
+      this.particles.spawn(point, drift, 0.5 + Math.random() * 0.4, DUST);
     }
   }
 

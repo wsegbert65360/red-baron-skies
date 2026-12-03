@@ -310,7 +310,7 @@ async function boot(): Promise<void> {
         onRestart: () => {
           game = null;
           input.resetHeldControls();
-          if (lockedSpec) void launch(choice, lockedSpec);
+          if (lockedSpec) void launch({ ...choice, settings: ui.getSettings() }, lockedSpec);
         },
         onRenderError: (error) => {
           console.error('[rbs] render failed', error);

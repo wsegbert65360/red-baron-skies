@@ -890,11 +890,7 @@ export class UI {
 
   setPaused(paused: boolean): void {
     this.pauseScreen.classList.toggle('hidden', !paused);
-    const pauseBtn = this.hud.querySelector<HTMLButtonElement>('[data-touch="pause"]');
-    if (pauseBtn) {
-      pauseBtn.setAttribute('aria-pressed', String(paused));
-      pauseBtn.textContent = paused ? 'RESUME' : 'PAUSE';
-    }
+    this.hud.classList.toggle('paused', paused);
     if (paused) this.focusDialog(this.pauseScreen, '[data-flight="resume"]');
   }
 
@@ -1146,6 +1142,11 @@ export class UI {
     if (!this.debrief.classList.contains('hidden')) {
       if (back) this.debrief.querySelector<HTMLButtonElement>('#menu')?.click();
       else if (confirm) this.debrief.querySelector<HTMLButtonElement>('#again')?.click();
+      return;
+    }
+    if (!this.briefing.classList.contains('hidden')) {
+      if (back) this.briefing.querySelector<HTMLButtonElement>('[data-brief="back"]')?.click();
+      else if (confirm) this.briefing.querySelector<HTMLButtonElement>('[data-brief="go"]')?.click();
       return;
     }
     if (this.menu.classList.contains('hidden')) return;

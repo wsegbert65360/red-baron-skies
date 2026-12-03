@@ -650,6 +650,10 @@ h1.title em { color: var(--red-bright); font-style: normal; }
   --control-right: max(12px, env(safe-area-inset-right));
   --control-bottom: max(12px, env(safe-area-inset-bottom));
 }
+
+#hud.paused #touch-controls {
+  display: none;
+}
 #touch-controls .touch-btn {
   pointer-events: auto;
   position: absolute;

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { FlightParams } from './config';
+import { GRAVITY, type FlightParams } from './config';
 import {
   attitude,
   stallSpeed,
@@ -101,12 +101,9 @@ export function rolloutAdvice(
   onRunway: boolean,
   throttle: number,
 ): string | null {
-  const horiz = state.vel.clone();
-  horiz.y = 0;
-  const speed = horiz.length();
+  const speed = Math.hypot(state.vel.x, state.vel.z);
   if (!onRunway && speed > 8) return 'Steer back onto the strip';
   if (onRunway && speed > 18 && throttle > 0.35) return 'Ease off the throttle to settle';
-  if (onRunway && speed > 3 && speed < 12 && throttle < 0.08) return null;
   return null;
 }
 
@@ -195,9 +192,7 @@ export function stepGroundRoll(
   const step = Math.min(dt, 0.05);
   if (step <= 0) return { lifted: false };
 
-  const horiz = state.vel.clone();
-  horiz.y = 0;
-  let speed = horiz.length();
+  let speed = Math.hypot(state.vel.x, state.vel.z);
   const att = attitude(state);
 
   // Damage torque on the ground: missing wing hauls the taxi one way.
@@ -211,10 +206,10 @@ export function stepGroundRoll(
   const slope = groundPitch(state.pos, fwd, heightAt);
 
   state.orientation.setFromEuler(new THREE.Euler(slope, -heading, 0, 'YXZ'));
-  // Keep any settle bounce vertical while rolling forward.
-  const bounceY = state.vel.y;
+  const ground = heightAt(state.pos.x, state.pos.z);
+  const bounceHeight = Math.max(0, state.pos.y - ground - WHEEL_CLEARANCE);
+  const bounceSpeed = state.vel.y;
   state.vel.copy(fwd).multiplyScalar(speed);
-  if (bounceY > 0) state.vel.y = bounceY * Math.max(0, 1 - step * 6);
 
   const next = stepFlight(state, control, params, step);
   const throttle = THREE.MathUtils.clamp(control.throttle, 0, 1);
@@ -222,20 +217,14 @@ export function stepGroundRoll(
   const rollingDrag = 0.3 + 2.0 * THREE.MathUtils.clamp(speed / 6, 0, 1) * (1 - throttle);
   speed = Math.max(0, next.vel.dot(fwd) - rollingDrag * step);
   state.vel.copy(fwd).multiplyScalar(speed);
-  if (bounceY > 0.05) state.vel.y = bounceY * Math.max(0, 1 - step * 6);
-  else state.vel.y = 0;
-
   state.pos.addScaledVector(state.vel, step);
-  const ground = heightAt(state.pos.x, state.pos.z);
-  // Settle: bounce compresses then plants; no re-hop once below the clearance.
-  if (state.pos.y <= ground + WHEEL_CLEARANCE || state.vel.y <= 0) {
-    state.pos.y = ground + WHEEL_CLEARANCE;
-    if (state.vel.y < 0) state.vel.y = 0;
-  }
+  const remainingBounce = Math.max(0, bounceHeight + (bounceSpeed - GRAVITY * step / 2) * step);
+  state.pos.y = heightAt(state.pos.x, state.pos.z) + WHEEL_CLEARANCE + remainingBounce;
+  state.vel.y = remainingBounce > 0 ? bounceSpeed - GRAVITY * step : 0;
   state.angVel.set(0, 0, 0);
 
   const rotate = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, -heading, 0, 'YXZ'));
-  if (control.pitch >= 0.16 && speed >= takeoffSpeed(params)) {
+  if (remainingBounce === 0 && control.pitch >= 0.16 && speed >= takeoffSpeed(params)) {
     state.orientation.copy(rotate).multiply(
       new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), slope + 10 * Math.PI / 180),
     );
