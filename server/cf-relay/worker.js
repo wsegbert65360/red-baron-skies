@@ -1,16 +1,31 @@
 /**
  * Free Cloudflare Durable Object cell relay for Red Baron Skies Shared mode.
- * Sticky per-cellId rooms so two browsers on Freebuff can fight.
+ * Sticky per-cellId rooms so two browsers can fight.
+ *
+ * Hit authority lives in ../authority.mjs, shared with the LAN Node relay, so
+ * the same rules (spawn guard, range, claim rate, per-part damage, kill credit)
+ * apply whichever transport a cell uses.
  *
  * Deploy (Cloudflare free account):
- *   cd server/cf-relay && npx wrangler deploy
+ *   cd server/cf-relay && npx wrangler login && npm run deploy
  *
  * Client:
- *   https://red-baron-skies-….freebuff.site/?relay=wss://rbs-cell-relay.<acct>.workers.dev
+ *   https://red-baron-skies-h3dt33.freebuff.site/?relay=wss://rbs-cell-relay.<acct>.workers.dev
  */
 
-const PROTOCOL = 1;
-const CAPACITY = 4;
+import {
+  AUTHORITY,
+  addPeer,
+  applyHit,
+  applyKillClaim,
+  applyPose,
+  createAuthority,
+  removePeer,
+  snapshot,
+} from '../authority.mjs';
+
+const PROTOCOL = AUTHORITY.protocol;
+const CAPACITY = AUTHORITY.capacity;
 const PEER_LIVERIES = ['tan', 'olive', 'grey', 'ace', 'red'];
 
 export default {
@@ -22,6 +37,7 @@ export default {
         ok: true,
         protocol: PROTOCOL,
         capacity: CAPACITY,
+        authority: 'server',
         service: 'rbs-cell-relay',
       }, {
         headers: { 'access-control-allow-origin': '*' },
@@ -50,15 +66,17 @@ export default {
 export class CellRoom {
   constructor(state) {
     this.state = state;
-    /** @type {Map<string, { id: string, name: string, pose: object, fire: boolean, health: number, spawnGuard: number, livery: string, ws: WebSocket }>} */
-    this.peers = new Map();
+    /** @type {Map<string, object>} authority peers id → peer */
+    this.authority = createAuthority();
+    /** @type {Map<string, WebSocket>} */
+    this.sockets = new Map();
   }
 
   async fetch(request) {
     const url = new URL(request.url);
     const cellId = url.searchParams.get('cellId') || 'cell:unknown';
 
-    if (this.peers.size >= CAPACITY) {
+    if (this.authority.peers.size >= CAPACITY) {
       return new Response(JSON.stringify({ t: 'kick', reason: 'Cell full (max 4)' }), {
         status: 503,
         headers: { 'content-type': 'application/json' },
@@ -70,17 +88,9 @@ export class CellRoom {
     server.accept();
 
     const peerId = `p-${crypto.randomUUID().slice(0, 8)}`;
-    const livery = PEER_LIVERIES[this.peers.size % PEER_LIVERIES.length];
-    const peer = {
-      id: peerId,
-      name: 'Pilot',
-      pose: { x: 0, y: 8000, z: 0, yaw: 0, pitch: 0, roll: 0, vx: 0, vy: 0, vz: 0 },
-      fire: false,
-      health: 1,
-      spawnGuard: 8,
-      livery,
-      ws: server,
-    };
+    const livery = PEER_LIVERIES[this.authority.peers.size % PEER_LIVERIES.length];
+    const peer = addPeer(this.authority, { id: peerId, livery, now: Date.now() });
+    this.sockets.set(peerId, server);
 
     server.addEventListener('message', (event) => {
       let msg;
@@ -89,9 +99,16 @@ export class CellRoom {
       } catch {
         return;
       }
+      if (!msg || typeof msg !== 'object') return;
+      const now = Date.now();
+
       if (msg.t === 'hello') {
         if (msg.protocol !== PROTOCOL) {
-          server.send(JSON.stringify({ t: 'error', message: 'Protocol mismatch' }));
+          server.send(JSON.stringify({
+            t: 'error',
+            message: `Protocol mismatch (relay ${PROTOCOL}, client ${msg.protocol})`,
+          }));
+          server.close(1008, 'protocol mismatch');
           return;
         }
         if (msg.cellId && msg.cellId !== cellId) {
@@ -103,71 +120,62 @@ export class CellRoom {
         if (typeof msg.livery === 'string' && PEER_LIVERIES.includes(msg.livery)) {
           peer.livery = msg.livery;
         }
-        this.peers.set(peerId, peer);
-        const others = [...this.peers.values()]
+        const others = [...this.authority.peers.values()]
           .filter((p) => p.id !== peerId)
-          .map((p) => snapshot(p));
+          .map((p) => snapshot(p, now));
         server.send(JSON.stringify({
           t: 'welcome',
           protocol: PROTOCOL,
           peerId,
           cellId,
+          authority: 'server',
           players: others,
           livery: peer.livery,
         }));
-        this.broadcast(peerId, { t: 'join', peer: snapshot(peer) });
+        this.broadcast(peerId, { t: 'join', peer: snapshot(peer, now) });
         return;
       }
+
       if (msg.t === 'pose') {
-        if (!this.peers.has(peerId)) return;
-        peer.pose = msg.pose;
-        peer.fire = !!msg.fire;
-        peer.health = Number(msg.health) || 0;
-        peer.spawnGuard = Math.max(0, peer.spawnGuard - 0.05);
-        if (Number.isFinite(msg.score)) peer.score = Number(msg.score);
-        if (Number.isFinite(msg.kills)) peer.kills = Number(msg.kills);
-        if (Number.isFinite(msg.hits)) peer.hits = Number(msg.hits);
-        this.broadcast(peerId, {
-          t: 'state',
-          seq: msg.seq || 0,
-          peers: [snapshot(peer)],
-        });
+        const result = applyPose(this.authority, peerId, msg, now);
+        if (!result.ok) return;
+        this.broadcast(null, { t: 'state', seq: msg.seq || 0, peers: [snapshot(peer, now)] });
+        if (result.death) this.broadcast(null, { t: 'kill', ...result.death });
         return;
       }
+
       if (msg.t === 'hit') {
-        if (!this.peers.has(peerId)) return;
-        const targetId = String(msg.targetId || '');
-        if (!targetId) return;
-        this.broadcast(peerId, {
-          t: 'hit',
-          attackerId: peerId,
-          targetId,
-          part: typeof msg.part === 'string' ? msg.part.slice(0, 16) : undefined,
-          amount: Number.isFinite(msg.amount) ? Number(msg.amount) : undefined,
-          killed: !!msg.killed,
-        });
+        const result = applyHit(this.authority, peerId, msg, now);
+        if (!result.ok) return;
+        this.broadcast(null, { t: 'hit', ...result.hit });
+        if (result.hit.killed) {
+          this.broadcast(null, {
+            t: 'kill',
+            attackerId: result.hit.attackerId,
+            targetId: result.hit.targetId,
+            cause: 'guns',
+          });
+        }
         return;
       }
+
       if (msg.t === 'kill') {
-        if (!this.peers.has(peerId)) return;
-        const targetId = String(msg.targetId || '');
-        if (!targetId) return;
-        this.broadcast(null, {
-          t: 'kill',
-          attackerId: peerId,
-          targetId,
-          cause: typeof msg.cause === 'string' ? msg.cause.slice(0, 24) : 'guns',
-        });
+        const result = applyKillClaim(this.authority, peerId, msg, now);
+        if (!result.ok) return;
+        this.broadcast(null, { t: 'kill', ...result.kill });
         return;
       }
+
       if (msg.t === 'leave') {
         server.close(1000, 'leave');
       }
     });
 
     const cleanup = () => {
-      this.peers.delete(peerId);
-      this.broadcast(peerId, { t: 'leave', peerId });
+      if (!this.authority.peers.has(peerId)) return;
+      removePeer(this.authority, peerId);
+      this.sockets.delete(peerId);
+      this.broadcast(null, { t: 'leave', peerId });
     };
     server.addEventListener('close', cleanup);
     server.addEventListener('error', cleanup);
@@ -178,28 +186,13 @@ export class CellRoom {
   /** @param {string | null} exceptId */
   broadcast(exceptId, msg) {
     const raw = JSON.stringify(msg);
-    for (const p of this.peers.values()) {
-      if (exceptId != null && p.id === exceptId) continue;
+    for (const [id, ws] of this.sockets) {
+      if (exceptId != null && id === exceptId) continue;
       try {
-        p.ws.send(raw);
+        ws.send(raw);
       } catch {
         // peer already closed
       }
     }
   }
-}
-
-function snapshot(peer) {
-  return {
-    id: peer.id,
-    name: peer.name,
-    pose: peer.pose,
-    fire: peer.fire,
-    health: peer.health,
-    spawnGuard: peer.spawnGuard,
-    livery: peer.livery,
-    score: peer.score,
-    kills: peer.kills,
-    hits: peer.hits,
-  };
 }

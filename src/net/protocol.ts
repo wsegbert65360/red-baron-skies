@@ -3,7 +3,10 @@
  * Positions are ENU metres relative to the locked cell origin — never raw GPS.
  */
 
-export const NET_PROTOCOL = 1;
+import { RELAY_URL_DEFAULT } from './relay-default';
+
+/** Bumped when relay hit authority changes: relay and client must match. */
+export const NET_PROTOCOL = 2;
 export const NET_TICK_HZ = 20;
 /** Quantize metres → centimetres for wire (int32). */
 export const POS_SCALE = 100;
@@ -54,7 +57,16 @@ export type ClientMessage =
   | { t: 'report'; targetId: string; reason: string };
 
 export type ServerMessage =
-  | { t: 'welcome'; protocol: number; peerId: string; cellId: string; players: RemoteSnapshot[]; livery?: string }
+  | {
+    t: 'welcome';
+    protocol: number;
+    peerId: string;
+    cellId: string;
+    players: RemoteSnapshot[];
+    livery?: string;
+    /** `server` = relay validated hits (Cloudflare/LAN); absent = older peer relay. */
+    authority?: 'server' | 'client';
+  }
   | { t: 'join'; peer: RemoteSnapshot }
   | { t: 'leave'; peerId: string }
   | { t: 'state'; seq: number; peers: RemoteSnapshot[] }
@@ -63,8 +75,12 @@ export type ServerMessage =
     attackerId: string;
     targetId: string;
     part?: string;
+    /** Relay-clamped damage, not the shooter's claim. */
     amount?: number;
+    /** Relay-decided kill. */
     killed?: boolean;
+    /** Authoritative target health fraction after the hit. */
+    hp?: number;
   }
   | { t: 'kill'; attackerId: string; targetId: string; cause?: string }
   | { t: 'kick'; reason: string }
@@ -161,5 +177,7 @@ export function resolveRelayUrl(): string | null {
     if (q && q.trim()) return q.trim();
   }
   const env = (import.meta.env.VITE_RELAY_URL as string | undefined)?.trim();
-  return env || null;
+  if (env) return env;
+  const baked = RELAY_URL_DEFAULT.trim();
+  return baked || null;
 }

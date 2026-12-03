@@ -7,6 +7,12 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "build:sites": "npm run build",
+    "test:relay": "node --test server/authority.test.mjs",
+    "probe:relay": "node scripts/probe-relay.mjs",
+    "verify:live": "node scripts/verify-live.mjs",
+    "ship": "npm run build && node scripts/verify-live.mjs",
+    "relay:deploy": "npm --prefix server/cf-relay run deploy",
+    "relay:dev": "npm --prefix server/cf-relay run dev",
     "optimize:model": "npx --yes @gltf-transform/cli@4.1.1 optimize source-assets/models/fokker-dr1.glb public/models/fokker-dr1.glb --compress draco --texture-compress false --simplify false --palette false --prune-attributes false --join false",
     "preview": "vite preview",
     "relay": "node server/cell-relay.mjs"
@@ -17,6 +23,7 @@
   "devDependencies": {
     "@types/three": "^0.180.0",
     "typescript": "^5.7.0",
-    "vite": "^6.0.0"
+    "vite": "^6.0.0",
+    "ws": "^8.23.1"
   }
 }

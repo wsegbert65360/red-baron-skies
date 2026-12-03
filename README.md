@@ -48,12 +48,13 @@ tunnel process.
 - This Cursor worker **cannot** call Freebuff Desktop `sites_*` tools. Publish from Freebuff Desktop:
 
 ```text
-1. cd web && npm run build
-2. sites_create          → save UUID into freebuff-site.json (siteId)
-3. sites_deploy          → manifestPath = web/sites-deploy.json
-4. sites_set_published   → published: true
-5. sites_inspect / sites_list → confirm live URL
+1. cd web && npm run test:relay && npm run build
+2. sites_deploy          → manifestPath = web/sites-deploy.json
+3. npm run verify:live   → asserts the live HTML/JS match this build
 ```
+
+`npm run ship` = build + `verify:live`. The verifier exits non-zero and prints
+the exact `sites_deploy` call when an environment is stale or unpublished.
 
 - No env vars. Do not put the Sites UUID in `.freebuff/project-id`.
 
@@ -61,7 +62,7 @@ tunnel process.
 
 - Menu **Shared** locks a `BattlefieldSpec` / `cellId`. Remote pilots render as full Dr.I meshes + liveries (local stays crimson).
 - Default transport: `BroadcastChannel` **LocalLoop** (two tabs, same browser / origin). AI fills waves while alone.
-- Cross-browser: free Cloudflare Durable Object relay in `server/cf-relay/` — open with `?relay=wss://…` or set `VITE_RELAY_URL` before build. See `FREEBUFF_PUBLISH.md` and `server/cf-relay/README.md`.
+- Cross-browser: free Cloudflare Durable Object relay in `server/cf-relay/` (`npm run relay:deploy`). Enable it for everyone by setting `RELAY_URL_DEFAULT` in `src/net/relay-default.ts`, or open with `?relay=wss://…` / build with `VITE_RELAY_URL`. Hits are relay-authoritative (protocol 2). See `FREEBUFF_PUBLISH.md` and `server/cf-relay/README.md`.
 - LAN: `npm i ws` then `npm run relay` → `?relay=ws://127.0.0.1:8787`.
 - Pose / fire / kill sync under `src/net/` (`CellSession`, `RemotePilotRoster`).
 

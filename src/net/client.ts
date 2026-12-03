@@ -197,7 +197,16 @@ export class NetClient {
         }
         this.opts.onPeers?.(this.listPeers());
         break;
-      case 'hit':
+      case 'hit': {
+        // Relay-authoritative health: keep the rendered peer in step with the
+        // damage the relay actually accepted, not with the shooter's claim.
+        if (typeof msg.hp === 'number' && msg.targetId !== this.peerId) {
+          const peer = this.peers.get(msg.targetId);
+          if (peer) {
+            peer.health = msg.hp;
+            this.opts.onPeers?.(this.listPeers());
+          }
+        }
         this.opts.onHit?.(
           msg.attackerId,
           msg.targetId,
@@ -206,6 +215,7 @@ export class NetClient {
           msg.killed,
         );
         break;
+      }
       case 'kill':
         this.opts.onKill?.(msg.attackerId, msg.targetId, msg.cause);
         break;
