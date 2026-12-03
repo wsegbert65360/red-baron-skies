@@ -7,6 +7,10 @@
  *
  * Covers what unit tests cannot: the relay wiring itself (hello → welcome,
  * pose fan-out, spawn-guard rejection, cross-kill rejection).
+ *
+ * Against an already-running relay (e.g. `wrangler dev` for the Cloudflare
+ * Worker) set RBS_RELAY_PROBE_URL and nothing is spawned:
+ *   RBS_RELAY_PROBE_URL="ws://127.0.0.1:8788?cellId=cell:probe:0" npm run probe:relay
  */
 
 import { spawn } from 'node:child_process';
@@ -16,20 +20,33 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const port = 8000 + Math.floor(Math.random() * 900);
 const cellId = 'cell:probe:0';
-const url = `ws://127.0.0.1:${port}?cellId=${encodeURIComponent(cellId)}`;
+const external = process.env.RBS_RELAY_PROBE_URL?.trim();
+const url = external || `ws://127.0.0.1:${port}?cellId=${encodeURIComponent(cellId)}`;
 
-const relay = spawn(process.execPath, [path.join(root, 'server', 'cell-relay.mjs')], {
-  cwd: root,
-  env: { ...process.env, RBS_RELAY_PORT: String(port) },
-  stdio: ['ignore', 'pipe', 'pipe'],
-});
+function healthEndpoint(target) {
+  if (!target) return `http://127.0.0.1:${port}/health`;
+  const u = new URL(target);
+  u.protocol = u.protocol === 'wss:' ? 'https:' : 'http:';
+  u.search = '';
+  u.pathname = '/health';
+  return u.toString();
+}
+const healthUrl = healthEndpoint(external);
+
+const relay = external
+  ? null
+  : spawn(process.execPath, [path.join(root, 'server', 'cell-relay.mjs')], {
+    cwd: root,
+    env: { ...process.env, RBS_RELAY_PORT: String(port) },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
 let relayLog = '';
-relay.stdout.on('data', (d) => { relayLog += d.toString(); });
-relay.stderr.on('data', (d) => { relayLog += d.toString(); });
+relay?.stdout.on('data', (d) => { relayLog += d.toString(); });
+relay?.stderr.on('data', (d) => { relayLog += d.toString(); });
 
 const fail = (message) => {
   console.error(`FAIL ${message}`);
-  relay.kill();
+  relay?.kill();
   process.exit(1);
 };
 const pass = (message) => console.log(`PASS ${message}`);
@@ -57,7 +74,7 @@ try {
   for (let i = 0; i < 40 && !health; i += 1) {
     await sleep(150);
     try {
-      const res = await fetch(`http://127.0.0.1:${port}/health`);
+      const res = await fetch(healthUrl);
       if (res.ok) health = await res.json();
     } catch {
       // not up yet
@@ -108,8 +125,8 @@ try {
 
   a.ws.close();
   b.ws.close();
-  console.log('\nRelay probe passed.');
-  relay.kill();
+  console.log(`\nRelay probe passed (${external ? 'external relay' : 'spawned LAN relay'}).`);
+  relay?.kill();
   process.exit(0);
 } catch (error) {
   fail(error instanceof Error ? error.stack ?? error.message : String(error));

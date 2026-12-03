@@ -16,6 +16,17 @@ Note the `wss://rbs-cell-relay.<account>.workers.dev` URL. Put it in
 `src/net/relay-default.ts` (`RELAY_URL_DEFAULT`) to enable cross-browser cells
 for everyone, or hand out `?relay=` links.
 
+## Local Workers check (no Cloudflare account needed)
+
+```bash
+npx wrangler dev --port 8788 --local        # workerd + local Durable Object
+# in another shell, from web/:
+RBS_RELAY_PROBE_URL="ws://127.0.0.1:8788?cellId=cell:probe:0" npm run probe:relay
+```
+
+`wrangler deploy --dry-run` also bundles the Worker without authenticating, so a
+broken import or missing binding shows up before you have an account.
+
 ## Hit authority
 
 `../authority.mjs` is shared with the LAN relay (`../cell-relay.mjs`) and is the
