@@ -226,6 +226,10 @@ export class Game {
       throw new Error('WebGL renderer created but context is null');
     }
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // Bevy's PBR output is tonemapped. Without a curve the bright fill light
+    // clips the aerial greens to the same pale tone the sky has.
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.15;
 
     // Bevy golden_hour haze: melt far terrain into the warm horizon.
     this.scene.background = SKY.fog.clone();
@@ -237,9 +241,13 @@ export class Game {
     this.sizeObserver.observe(this.canvas);
     this.camera.position.set(0, 400, 0);
 
-    const hemi = new THREE.HemisphereLight(SKY.hemiSky, SKY.hemiGround, 1.05);
+    // At a 9-degree sun the ground is lit by the sun first and the sky second.
+    // A strong blue hemisphere (1.05) drowned that: every hill, treeline shadow
+    // and field boundary came out the same grey-blue, which is what made the
+    // web ground read as a flat photograph next to the Bevy build.
+    const hemi = new THREE.HemisphereLight(SKY.hemiSky, SKY.hemiGround, 0.55);
     this.scene.add(hemi);
-    const sun = new THREE.DirectionalLight(SKY.sunColor, 2.2);
+    const sun = new THREE.DirectionalLight(SKY.sunColor, 3.2);
     const dir = sunDirection();
     sun.position.copy(dir).multiplyScalar(1400);
     sun.castShadow = boot.shadows;
@@ -289,16 +297,22 @@ export class Game {
     const prev = this.settings;
     this.settings = cloneSettings(settings);
     this.applyInputAudio(this.settings);
-    if (prev.quality !== this.settings.quality) {
+    const qualityChanged = prev.quality !== this.settings.quality;
+    const saverChanged = prev.dataSaver !== this.settings.dataSaver;
+    if (qualityChanged) {
       this.adaptive.resetTier(
         this.settings.quality === 'auto' ? this.adaptive.currentTier : this.settings.quality,
       );
     }
-    this.applyGraphics(resolveBudget(
-      this.settings.quality,
-      this.settings.dataSaver,
-      this.adaptive.currentTier,
-    ));
+    // Only quality and data saver change the render budget. Volume, sensitivity
+    // and assists must not rebuild the shadow map while a slider is dragged.
+    if (qualityChanged || saverChanged) {
+      this.applyGraphics(resolveBudget(
+        this.settings.quality,
+        this.settings.dataSaver,
+        this.adaptive.currentTier,
+      ));
+    }
   }
 
   private applyInputAudio(settings: GameSettings): void {
@@ -352,7 +366,7 @@ export class Game {
   }
 
   togglePause(): void {
-    if (this.phase === 'over' || !this.running) return;
+    if (this.phase === 'over' || !this.running || this.ui.settingsOpen) return;
     this.paused = !this.paused;
     this.accumulator = 0;
     this.ui.setPaused(this.paused);
@@ -378,6 +392,17 @@ export class Game {
 
   private onKey = (event: KeyboardEvent): void => {
     if (event.repeat) return;
+    // Hotkeys (C/T/L/P/R/Esc) must not fire while typing or adjusting a field.
+    if (event.target instanceof HTMLElement
+      && event.target.closest('input, select, textarea, [contenteditable]')) return;
+    // Settings is a modal: Escape closes it, and flight hotkeys stay out of it.
+    if (this.ui.settingsOpen) {
+      if (event.code === 'Escape') {
+        event.preventDefault();
+        this.ui.closeSettings();
+      }
+      return;
+    }
     if (event.code === 'KeyC') this.toggleView();
     // Bevy: T cycles SelectedTarget. Tilt calibrate stays on L / LEVEL.
     if (event.code === 'KeyT') this.cycleTarget();
@@ -1169,6 +1194,8 @@ export class Game {
 
   /** Bevy Confirmation linger for the combat strip. */
   private noteHitConfirm(killed: boolean): void {
+    // The kill gets the sting; a plain hit keeps the short ping.
+    if (killed) this.audio.play('kill_sting', 0.62);
     if (killed || !this.confirmDestroyed || this.confirmRemaining <= 0) {
       this.confirmDestroyed = killed;
       this.confirmRemaining = killed ? 2 : 0.45;

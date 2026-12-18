@@ -205,8 +205,17 @@ export class Input {
   }
 
   private onKeyDown = (event: KeyboardEvent): void => {
-    if (event.target instanceof HTMLElement
-      && event.target.closest('button, input, select, textarea, [contenteditable]')) return;
+    const target = event.target;
+    // Typing in a field (coordinates, settings) is never flight input.
+    if (target instanceof HTMLElement
+      && target.closest('input, select, textarea, [contenteditable]')) return;
+    // Space / Enter keep their normal activation for menu, pause and debrief
+    // buttons. Flight keys still register, so a focused button cannot lock out
+    // WASD / arrows / Shift / Ctrl once the HUD is up.
+    if ((event.code === 'Space' || event.code === 'Enter')
+      && target instanceof HTMLElement
+      && target.closest('button')
+      && !target.closest('#hud')) return;
     this.keys.add(event.code);
     if (event.code === 'Space') {
       this.firing = true;

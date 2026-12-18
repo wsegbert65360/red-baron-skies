@@ -8,9 +8,14 @@ const FILES = [
   'crash',
   'stall_buffet',
   'touchdown',
+  'menu_theme',
+  'kill_sting',
 ] as const;
 
 type SoundName = (typeof FILES)[number];
+
+/** Seconds the menu theme takes to fade in, and to let go when the shell hides. */
+const MUSIC_FADE = 1.4;
 
 /** Bevy StallFeedback — pulse on warning / full stall with cooldowns. */
 class StallFeedback {
@@ -48,12 +53,14 @@ export class AudioEngine {
   private buffers = new Map<string, AudioBuffer>();
   private engine: { source: AudioBufferSourceNode; gain: GainNode } | null = null;
   private wind: { source: AudioBufferSourceNode; gain: GainNode } | null = null;
+  private music: { source: AudioBufferSourceNode; gain: GainNode } | null = null;
   private startedAt = 0;
   private volume = 0.8;
   private vibration = true;
   private stall = new StallFeedback();
   private rumble: RumblePulse | null = null;
   private pad: Gamepad | null = null;
+  private suspendedForHidden = false;
 
   async init(): Promise<void> {
     if (this.ctx) return;
@@ -63,6 +70,7 @@ export class AudioEngine {
     this.master = this.ctx.createGain();
     this.master.gain.value = 0.65 * this.volume;
     this.master.connect(this.ctx.destination);
+    document.addEventListener('visibilitychange', this.onVisibility);
 
     const base = import.meta.env.BASE_URL;
     await Promise.all(
@@ -81,8 +89,29 @@ export class AudioEngine {
   }
 
   resume(): void {
-    void this.ctx?.resume();
+    void this.ctx?.resume().catch(() => {
+      // Autoplay policy can reject resume until the next tap.
+    });
   }
+
+  /** Keep background tabs silent (menu theme included) and save battery. */
+  private onVisibility = (): void => {
+    if (!this.ctx) return;
+    if (document.hidden) {
+      if (this.ctx.state === 'running') {
+        this.suspendedForHidden = true;
+        void this.ctx.suspend().catch(() => {
+          this.suspendedForHidden = false;
+        });
+      }
+      return;
+    }
+    if (!this.suspendedForHidden) return;
+    this.suspendedForHidden = false;
+    void this.ctx.resume().catch(() => {
+      // The pilot's next tap calls resume() again.
+    });
+  };
 
   setMasterVolume(volume: number): void {
     this.volume = Math.max(0, Math.min(1, volume));
@@ -92,6 +121,42 @@ export class AudioEngine {
   setVibration(enabled: boolean): void {
     this.vibration = enabled;
     if (!enabled) this.stopRumble();
+  }
+
+  /**
+   * The menu theme: the game's only music. Silent in the air by design, so the
+   * engine and the wind stay the score.
+   */
+  startMusic(): void {
+    if (!this.ctx || !this.master || this.music) return;
+    const buffer = this.buffers.get('menu_theme');
+    if (!buffer) return;
+    const source = this.ctx.createBufferSource();
+    source.buffer = buffer;
+    source.loop = true;
+    const gain = this.ctx.createGain();
+    gain.gain.value = 0;
+    source.connect(gain).connect(this.master);
+    source.onended = () => {
+      source.disconnect();
+      gain.disconnect();
+    };
+    source.start();
+    // Ramped, not switched: the shell arrives under the engine note.
+    gain.gain.linearRampToValueAtTime(0.5 * this.volume, this.ctx.currentTime + MUSIC_FADE);
+    this.music = { source, gain };
+  }
+
+  /** Fade the theme out as the wheels leave the ground. */
+  stopMusic(fade = MUSIC_FADE): void {
+    const music = this.music;
+    if (!this.ctx || !music) return;
+    this.music = null;
+    const now = this.ctx.currentTime;
+    music.gain.gain.cancelScheduledValues(now);
+    music.gain.gain.setValueAtTime(music.gain.gain.value, now);
+    music.gain.gain.linearRampToValueAtTime(0, now + fade);
+    music.source.stop(now + fade + 0.05);
   }
 
   /** Bind the active standard gamepad for rumble pulses. */
@@ -111,6 +176,10 @@ export class AudioEngine {
     const node = this.ctx.createGain();
     node.gain.value = scaled;
     source.connect(node).connect(this.master);
+    source.onended = () => {
+      source.disconnect();
+      node.disconnect();
+    };
     source.start();
   }
 
@@ -207,6 +276,10 @@ export class AudioEngine {
       const gain = this.ctx.createGain();
       gain.gain.value = 0.18 * this.volume;
       source.connect(gain).connect(this.master);
+      source.onended = () => {
+        source.disconnect();
+        gain.disconnect();
+      };
       source.start();
       this.engine = { source, gain };
     }
@@ -218,6 +291,10 @@ export class AudioEngine {
       const gain = this.ctx.createGain();
       gain.gain.value = 0.05 * this.volume;
       source.connect(gain).connect(this.master);
+      source.onended = () => {
+        source.disconnect();
+        gain.disconnect();
+      };
       source.start();
       this.wind = { source, gain };
     }

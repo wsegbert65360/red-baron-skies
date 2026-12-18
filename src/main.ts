@@ -157,6 +157,7 @@ async function boot(): Promise<void> {
     ui.hideHud();
     ui.hideBriefing();
     void leaveFlightOrientation();
+    audio.startMusic();
     input.resetHeldControls();
     ui.showMenu((next) => {
       void beginLaunch(next);
@@ -192,6 +193,7 @@ async function boot(): Promise<void> {
       },
       () => {
         lockedSpec = null;
+        void leaveFlightOrientation();
         ui.showMenu((next) => {
           startLaunch(next);
         });
@@ -224,6 +226,7 @@ async function boot(): Promise<void> {
     ui.hideDebrief();
     ui.hideMenu();
     ui.hideBriefing();
+    audio.stopMusic();
     audio.resume();
     input.applySettings({
       invertY: choice.settings.invertY,
@@ -362,7 +365,9 @@ async function boot(): Promise<void> {
   ui.hideLoading();
   ui.setStartEnabled(true);
   markBooted();
-  void withTimeout(audio.init(), 8000, undefined).catch((error) => {
+  void withTimeout(audio.init(), 8000, undefined)
+    .then(() => audio.startMusic())
+    .catch((error) => {
     console.warn('[rbs] audio init', error);
   });
 
@@ -376,6 +381,10 @@ async function boot(): Promise<void> {
     }
     if (!edges.length || launching) return;
     const pressed = (index: number) => edges.includes(index);
+    if (ui.settingsOpen) {
+      if (pressed(XBOX.b)) ui.closeSettings();
+      return;
+    }
     if (!game || game.debriefVisible) {
       ui.navigateXbox(
         Number(pressed(XBOX.right)) - Number(pressed(XBOX.left)),

@@ -45,6 +45,14 @@ function parseQuality(raw: unknown): QualityMode {
   return DEFAULT_SETTINGS.quality;
 }
 
+/** Volume 0 (muted) is a valid saved value — do not fall back to the default. */
+function parseVolume(raw: unknown): number {
+  const v = typeof raw === 'number'
+    ? raw
+    : typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN;
+  return Number.isFinite(v) ? clamp(v, 0, 1) : DEFAULT_SETTINGS.volume;
+}
+
 export function loadSettings(): GameSettings {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -53,7 +61,7 @@ export function loadSettings(): GameSettings {
     return {
       invertY: !!parsed.invertY,
       sensitivity: clamp(Number(parsed.sensitivity) || 1, 0.5, 1.5),
-      volume: clamp(Number(parsed.volume) || 0.8, 0, 1),
+      volume: parseVolume(parsed.volume),
       vibration: parsed.vibration !== false,
       quality: parseQuality(parsed.quality),
       dataSaver: !!parsed.dataSaver,

@@ -123,6 +123,37 @@ function formatTime(seconds: number): string {
   return `${m}:${s.toString().padStart(2, '0')}`;
 }
 
+/** Cached HUD nodes — hud updates run every frame, so avoid DOM lookups. */
+interface HudRefs {
+  alt: HTMLElement | null;
+  speed: HTMLElement | null;
+  phase: HTMLElement | null;
+  range: HTMLElement | null;
+  scoreLabel: HTMLElement | null;
+  enemies: HTMLElement | null;
+  board: HTMLElement | null;
+  ammo: HTMLElement | null;
+  guns: HTMLElement | null;
+  heading: HTMLElement | null;
+  throttleBar: HTMLElement | null;
+  healthBar: HTMLElement | null;
+  guidance: HTMLElement | null;
+}
+
+function setText(el: HTMLElement | null, text: string): void {
+  if (el && el.textContent !== text) el.textContent = text;
+}
+
+function setClass(el: HTMLElement | null, name: string, on: boolean): void {
+  if (el && el.classList.contains(name) !== on) el.classList.toggle(name, on);
+}
+
+function setBarWidth(el: HTMLElement | null, fraction: number): void {
+  if (!el) return;
+  const width = `${Math.round(fraction * 100)}%`;
+  if (el.style.width !== width) el.style.width = width;
+}
+
 /** DOM shell: menu, HUD, toast, debrief. */
 export class UI {
   private root: HTMLElement;
@@ -143,6 +174,8 @@ export class UI {
   private loadingText: HTMLElement;
   private loadingBar: HTMLElement;
   private guidanceEl: HTMLElement | null = null;
+  private hudRefs: HudRefs;
+  private scoreboardKey = '';
   private toastTimer = 0;
   private mode: Mode = 'sortie';
   private difficulty: Difficulty = 'pilot';
@@ -175,6 +208,22 @@ export class UI {
     this.briefing = this.buildBriefing();
     this.settingsScreen = this.buildSettingsScreen();
     this.hud = this.buildHud();
+    const hudQuery = <T extends HTMLElement>(selector: string) => this.hud.querySelector<T>(selector);
+    this.hudRefs = {
+      alt: hudQuery('#hud-alt'),
+      speed: hudQuery('#hud-speed'),
+      phase: hudQuery('#hud-phase'),
+      range: hudQuery('#hud-range'),
+      scoreLabel: hudQuery('#hud-score-label'),
+      enemies: hudQuery('#hud-enemies'),
+      board: hudQuery('#hud-scoreboard'),
+      ammo: hudQuery('#hud-ammo'),
+      guns: hudQuery('#hud-guns'),
+      heading: hudQuery('#hud-heading'),
+      throttleBar: hudQuery('#hud-throttle-bar span'),
+      healthBar: hudQuery('#hud-health-bar span'),
+      guidance: hudQuery('#guidance'),
+    };
     this.debrief = this.buildDebrief();
     this.pauseScreen = this.buildPauseScreen();
     this.crosshair = this.hud.querySelector('#crosshair')!;
@@ -189,6 +238,11 @@ export class UI {
 
   getSettings(): GameSettings {
     return cloneSettings(this.settings);
+  }
+
+  /** True while the settings dialog is on screen (menu or pause). */
+  get settingsOpen(): boolean {
+    return !this.settingsScreen.classList.contains('hidden');
   }
 
   onSettings(handler: (settings: GameSettings) => void): void {
@@ -633,7 +687,7 @@ export class UI {
     this.focusDialog(this.settingsScreen, '[data-set="invertY"]');
   }
 
-  private closeSettings(): void {
+  closeSettings(): void {
     const from = this.settingsScreen.dataset.from;
     this.settingsScreen.classList.add('hidden');
     if (from === 'pause') {
@@ -852,11 +906,20 @@ export class UI {
       down = active;
       input.setTouchThrottle(Number(up) - Number(down));
     });
-    root.querySelector('[data-touch="calibrate"]')?.addEventListener('click', input.calibrateTilt);
-    root.querySelector('[data-touch="target"]')?.addEventListener('click', input.cycleTarget);
-    root.querySelector('[data-touch="view"]')?.addEventListener('click', input.view);
-    root.querySelector('[data-touch="pause"]')?.addEventListener('click', input.pause);
-    root.querySelector('[data-touch="exit"]')?.addEventListener('click', input.exit);
+    // Drop focus after a tap/click: a focused HUD button would keep keyboard
+    // flight keys locked out (or swallow Space) until the pilot clicked away.
+    const tap = (action: string, run: () => void) => {
+      const button = root.querySelector<HTMLButtonElement>(`[data-touch="${action}"]`);
+      button?.addEventListener('click', () => {
+        button.blur();
+        run();
+      });
+    };
+    tap('calibrate', input.calibrateTilt);
+    tap('target', input.cycleTarget);
+    tap('view', input.view);
+    tap('pause', input.pause);
+    tap('exit', input.exit);
   }
 
   private buildPauseScreen(): HTMLElement {
@@ -891,6 +954,7 @@ export class UI {
   setPaused(paused: boolean): void {
     this.pauseScreen.classList.toggle('hidden', !paused);
     this.hud.classList.toggle('paused', paused);
+    this.hud.querySelector('[data-touch="pause"]')?.setAttribute('aria-pressed', String(paused));
     if (paused) this.focusDialog(this.pauseScreen, '[data-flight="resume"]');
   }
 
@@ -1174,6 +1238,8 @@ export class UI {
   }
 
   showHud(): void {
+    // Start with no focused button so keyboard flight controls work at once.
+    (document.activeElement as HTMLElement | null)?.blur?.();
     this.hud.classList.add('visible');
   }
 
@@ -1185,69 +1251,67 @@ export class UI {
   }
 
   updateHud(data: HudData): void {
-    const set = (id: string, text: string) => {
-      const el = this.hud.querySelector(`#${id}`);
-      if (el) el.textContent = text;
-    };
-    set('hud-alt', `${Math.round(data.altitude)} m`);
-    set('hud-speed', `${Math.round(data.speed * 3.6)} km/h`);
-    set('hud-phase', data.combatPhase ?? '—');
-    set('hud-range', data.combatRange ?? 'SKY CLEAR');
+    const els = this.hudRefs;
+    setText(els.alt, `${Math.round(data.altitude)} m`);
+    setText(els.speed, `${Math.round(data.speed * 3.6)} km/h`);
+    setText(els.phase, data.combatPhase ?? '—');
+    setText(els.range, data.combatRange ?? 'SKY CLEAR');
+    setClass(els.range, 'rtb', data.phase === 'rtb');
+
     const accuracyText = data.accuracy == null
       ? '—'
       : `${Math.round(data.accuracy * 100)}%`;
-    const scoreLabel = this.hud.querySelector('#hud-score-label');
-    const board = this.hud.querySelector('#hud-scoreboard') as HTMLElement | null;
+    const board = els.board;
     if (data.scores && data.scores.length > 0) {
-      if (scoreLabel) scoreLabel.textContent = 'Score';
-      set('hud-enemies', `${data.score}`);
+      setText(els.scoreLabel, 'Score');
+      setText(els.enemies, `${data.score}`);
       if (board) {
-        board.classList.remove('hidden');
-        board.innerHTML = data.scores.slice(0, 4).map((row) => {
-          const tag = row.you ? 'YOU' : escapeHud(row.name).slice(0, 10);
-          return `<div class="hud-score-row${row.you ? ' you' : ''}"><span>${tag}</span><span>${row.score}</span></div>`;
-        }).join('');
+        setClass(board, 'hidden', false);
+        const rows = data.scores.slice(0, 4);
+        const key = rows
+          .map((row) => `${row.you ? 'YOU' : escapeHud(row.name).slice(0, 10)}:${row.score}`)
+          .join('|');
+        if (key !== this.scoreboardKey) {
+          this.scoreboardKey = key;
+          board.innerHTML = rows.map((row) => {
+            const tag = row.you ? 'YOU' : escapeHud(row.name).slice(0, 10);
+            return `<div class="hud-score-row${row.you ? ' you' : ''}"><span>${tag}</span><span>${row.score}</span></div>`;
+          }).join('');
+        }
       }
     } else {
-      if (scoreLabel) scoreLabel.textContent = 'Victories · Accuracy';
-      set('hud-enemies', `${data.kills} · ${accuracyText}`);
+      setText(els.scoreLabel, 'Victories · Accuracy');
+      setText(els.enemies, `${data.kills} · ${accuracyText}`);
       if (board) {
-        board.classList.add('hidden');
-        board.innerHTML = '';
+        setClass(board, 'hidden', true);
+        if (this.scoreboardKey !== '') {
+          this.scoreboardKey = '';
+          board.innerHTML = '';
+        }
       }
     }
-    set('hud-ammo', `${data.ammo}`);
-    set('hud-heading', `${Math.round(((data.heading % 360) + 360) % 360)}°`);
+    setText(els.ammo, `${data.ammo}`);
+    setText(els.heading, `${Math.round(((data.heading % 360) + 360) % 360)}°`);
 
-    const gunsEl = this.hud.querySelector('#hud-guns') as HTMLElement | null;
-    if (gunsEl) {
-      if (data.gunsStatus) {
-        gunsEl.textContent = data.gunsStatus;
-        gunsEl.classList.remove('hidden');
-        gunsEl.classList.toggle('warn', data.gunsWarn);
-      } else {
-        gunsEl.textContent = '';
-        gunsEl.classList.add('hidden');
-        gunsEl.classList.remove('warn');
-      }
+    if (data.gunsStatus) {
+      setText(els.guns, data.gunsStatus);
+      setClass(els.guns, 'hidden', false);
+      setClass(els.guns, 'warn', data.gunsWarn);
+    } else {
+      setText(els.guns, '');
+      setClass(els.guns, 'hidden', true);
+      setClass(els.guns, 'warn', false);
     }
 
-    const rangeEl = this.hud.querySelector('#hud-range') as HTMLElement | null;
-    if (rangeEl) rangeEl.classList.toggle('rtb', data.phase === 'rtb');
+    setBarWidth(els.throttleBar, data.throttle);
+    setBarWidth(els.healthBar, data.health);
 
-    const throttleBar = this.hud.querySelector('#hud-throttle-bar span') as HTMLElement | null;
-    if (throttleBar) throttleBar.style.width = `${Math.round(data.throttle * 100)}%`;
-    const healthBar = this.hud.querySelector('#hud-health-bar span') as HTMLElement | null;
-    if (healthBar) healthBar.style.width = `${Math.round(data.health * 100)}%`;
-
-    if (this.guidanceEl) {
-      if (data.guidance) {
-        this.guidanceEl.textContent = data.guidance;
-        this.guidanceEl.classList.remove('hidden');
-        this.guidanceEl.classList.toggle('rtb', data.phase === 'rtb');
-      } else {
-        this.guidanceEl.classList.add('hidden');
-      }
+    if (data.guidance) {
+      setText(els.guidance, data.guidance);
+      setClass(els.guidance, 'hidden', false);
+      setClass(els.guidance, 'rtb', data.phase === 'rtb');
+    } else {
+      setClass(els.guidance, 'hidden', true);
     }
 
     this.crosshair.hidden = data.aim === null;
@@ -1266,29 +1330,37 @@ export class UI {
 
   setTarget(target: HudData['target']): void {
     if (!target) {
-      this.marker.style.display = 'none';
+      if (this.marker.style.display !== 'none') this.marker.style.display = 'none';
       return;
     }
-    this.marker.style.display = 'block';
-    this.marker.classList.toggle('offscreen', target.mark === 'arrow');
-    this.marker.classList.toggle('close', target.mark === 'close');
-    this.marker.classList.toggle('boxed', target.mark === 'box');
-    if (target.bearing !== null) this.marker.style.setProperty('--bearing', `${target.bearing}rad`);
+    if (this.marker.style.display !== 'block') this.marker.style.display = 'block';
+    setClass(this.marker, 'offscreen', target.mark === 'arrow');
+    setClass(this.marker, 'close', target.mark === 'close');
+    setClass(this.marker, 'boxed', target.mark === 'box');
+    if (target.bearing !== null) {
+      const bearing = `${target.bearing}rad`;
+      if (this.marker.style.getPropertyValue('--bearing') !== bearing) {
+        this.marker.style.setProperty('--bearing', bearing);
+      }
+    }
     this.marker.style.left = `${target.x}px`;
     this.marker.style.top = `${target.y}px`;
-    this.markerDist.textContent = `${Math.round(target.distance)} m`;
+    setText(this.markerDist, `${Math.round(target.distance)} m`);
   }
 
   setRunway(runway: HudData['runway']): void {
     if (!runway) {
-      this.runwayMarker.style.display = 'none';
+      if (this.runwayMarker.style.display !== 'none') this.runwayMarker.style.display = 'none';
       return;
     }
-    this.runwayMarker.style.display = 'block';
-    this.runwayMarker.style.setProperty('--bearing', `${runway.bearing}rad`);
+    if (this.runwayMarker.style.display !== 'block') this.runwayMarker.style.display = 'block';
+    const bearing = `${runway.bearing}rad`;
+    if (this.runwayMarker.style.getPropertyValue('--bearing') !== bearing) {
+      this.runwayMarker.style.setProperty('--bearing', bearing);
+    }
     this.runwayMarker.style.left = `${runway.x}px`;
     this.runwayMarker.style.top = `${runway.y}px`;
-    this.runwayDist.textContent = `${Math.round(runway.distance)} m`;
+    setText(this.runwayDist, `${Math.round(runway.distance)} m`);
   }
 
   flashHit(): void {

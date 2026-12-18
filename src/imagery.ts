@@ -10,7 +10,14 @@ import {
 } from './tile-budget';
 import { tileCachePrefixForOrigin } from './tile-manifest';
 
-const NAIP_URL = 'https://imagery.nationalmap.gov/arcgis/rest/services/USGSNAIPImagery/ImageServer/exportImage';
+/**
+ * USGS "Imagery Only" basemap export: public-domain NAIP orthoimagery that
+ * answers with `Access-Control-Allow-Origin: *`. The ImageServer endpoints
+ * (imagery.nationalmap.gov, gis.apfo.usda.gov) send no CORS header at all — a
+ * browser could not read a single pixel from them, so every overlay silently
+ * kept its procedural fallback.
+ */
+const AERIAL_URL = 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/export';
 
 export interface ImageryRect {
   cx: number;
@@ -20,8 +27,9 @@ export interface ImageryRect {
 
 /**
  * One progressive aerial-imagery layer. It starts with a procedural field
- * texture so the ground is never a flat colour, then swaps in NAIP as soon as
- * the request lands. A failed request keeps the fallback and backs off.
+ * texture so the ground is never a flat colour, then swaps in the USGS aerial
+ * export as soon as the request lands. A failed request keeps the fallback and
+ * backs off.
  */
 export class ImageryLayer {
   readonly level: number;
@@ -106,7 +114,7 @@ export class ImageryLayer {
         // so JPEG edge artefacts sit outside the mesh UV interior.
         const expand = size * (gutter / px);
         const b = this.origin.mercatorBounds(cx, cz, size + expand * 2);
-        const raw = `${NAIP_URL}?bbox=${b.minX},${b.minY},${b.maxX},${b.maxY}` +
+        const raw = `${AERIAL_URL}?bbox=${b.minX},${b.minY},${b.maxX},${b.maxY}` +
           `&bboxSR=3857&imageSR=3857&size=${totalPx},${totalPx}` +
           `&format=jpg&interpolation=RSP_BilinearInterpolation&f=image`;
         const url = proxiedTileUrl(raw);
@@ -114,11 +122,11 @@ export class ImageryLayer {
         const timer = window.setTimeout(() => controller.abort(), 22000);
         const response = await fetch(url, { signal: controller.signal, mode: 'cors' });
         window.clearTimeout(timer);
-        if (!response.ok) throw new Error(`NAIP ${response.status}`);
+        if (!response.ok) throw new Error(`aerial ${response.status}`);
         const type = response.headers.get('content-type') ?? '';
-        if (!type.includes('image')) throw new Error('NAIP returned no image');
+        if (!type.includes('image')) throw new Error('aerial returned no image');
         blob = await response.blob();
-        if (blob.size < 1200) throw new Error('NAIP image too small');
+        if (blob.size < 1200) throw new Error('aerial image too small');
         recordSessionBytes(blob.size);
         await cachePut(key, blob);
       }

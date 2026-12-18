@@ -4,6 +4,8 @@ import { ElevationField } from './elevation';
 import { ImageryLayer } from './imagery';
 import type { GraphicsBudget } from './quality';
 import { WINDSOR_STRIP, sharedStripPose } from './battlefield-spec';
+import { layerMask, maskBelow, setLayerMask, type LayerMask } from './layer-mask';
+import { NearTiles } from './near-tiles';
 
 export interface Runway {
   cx: number;
@@ -22,6 +24,28 @@ export interface StripPose {
 
 const RUNWAY_LENGTH = 820;
 const RUNWAY_WIDTH = 56;
+
+/**
+ * Windsor's streamed overlays, and their mesh density. The 640 m sheet is the
+ * one under the aircraft; 96 segments put a 6.7 m grid on the creek banks and
+ * flattened them, so it takes the finer grid the Bevy chunks use.
+ */
+const STREAM_MID = { size: 2048, segments: 160 };
+const STREAM_DETAIL = { size: 640, segments: 144 };
+
+/**
+ * The static 4 km sheet a streamed overlay replaces. Its lattice is the surface
+ * the overlay has to meet at its border: measured across the 2 km overlay's edge
+ * the two sit up to 1.4 m apart, which reads as a step in the ground.
+ */
+interface Seam {
+  cx: number;
+  cz: number;
+  size: number;
+  segments: number;
+}
+
+const SEAM_STATIC: Seam = { cx: 0, cz: 0, size: 4000, segments: 256 };
 
 /**
  * Bevy `golden_hour` sky language for the web look: warm horizon, deep zenith,
@@ -89,8 +113,8 @@ export class Battlefield {
     this.elevation = elevation;
     this.runway = this.chooseRunway(stripPose, cellSeed);
     if (this.windsor) {
-      // Progressive in-flight overlays (Bevy 2 km NAIP spirit). MSDIS 15 cm
-      // needs a ToS-aware edge proxy — see public/windsor/SOURCES.md.
+      // Progressive in-flight overlays (Bevy 2 km aerial spirit), USGS
+      // ImageryOnly export — see public/windsor/SOURCES.md.
       // Pixel counts stay inside browser + Freebuff memory (streamed, not shipped).
       this.imagery.push(new ImageryLayer(origin, 1, 2048, 1280));
       this.imagery.push(new ImageryLayer(origin, 2, 640, 896));
@@ -213,9 +237,16 @@ export class TerrainRenderer {
   private overview: THREE.Mesh;
   private midfield: THREE.Mesh;
   private detail: THREE.Mesh;
-  /** Streamed NAIP overlays (Windsor progressive + GPS detail). */
+  /** Streamed aerial overlays (Windsor progressive + GPS detail). */
   private streamMid: THREE.Mesh | null = null;
   private streamDetail: THREE.Mesh | null = null;
+  /** Holes cut in the sheets below the streamed overlays (Windsor only). */
+  private midMask: LayerMask | null = null;
+  private detailMask: LayerMask | null = null;
+  /** Streamed 500 m aerial tiles over downtown and the strip (Windsor only). */
+  private near: NearTiles | null = null;
+  /** Overlay centre the near tiles were last stitched to. */
+  private stitchedFor = '';
   private disposed = false;
   private sky: THREE.Mesh;
   private sun: THREE.Group;
@@ -235,13 +266,30 @@ export class TerrainRenderer {
       for (const layer of battlefield.imagery) layer.setCentre(focus.x, focus.z);
       // Progressive overlays on top of the static Windsor sheets.
       if (battlefield.imagery[0]) {
-        this.streamMid = this.buildMesh(2048, 128, 3, battlefield.imagery[0]);
+        this.streamMid = this.buildMesh(
+          STREAM_MID.size, STREAM_MID.segments, 3, battlefield.imagery[0], 0, 0, SEAM_STATIC,
+        );
         this.group.add(this.streamMid);
       }
       if (battlefield.imagery[1]) {
-        this.streamDetail = this.buildMesh(640, 96, 4, battlefield.imagery[1]);
+        this.streamDetail = this.buildMesh(
+          STREAM_DETAIL.size, STREAM_DETAIL.segments, 4, battlefield.imagery[1],
+        );
         this.group.add(this.streamDetail);
       }
+      // Static sheets and the 2 km overlay hand their ground to the finer layer,
+      // and the streamed tiles sit on top of all of them.
+      this.midMask = layerMask();
+      this.detailMask = layerMask();
+      this.near = new NearTiles(battlefield);
+      this.group.add(this.near.group);
+      const near = this.near.masks;
+      maskBelow(this.overview, [this.midMask, ...near]);
+      maskBelow(this.midfield, [this.midMask, ...near]);
+      maskBelow(this.detail, [this.midMask, ...near]);
+      if (this.streamMid) maskBelow(this.streamMid, [this.detailMask, ...near]);
+      if (this.streamDetail) maskBelow(this.streamDetail, near);
+      this.stitchNear();
       void this.primeImagery();
     } else {
       const start = battlefield.startPosition();
@@ -305,6 +353,7 @@ export class TerrainRenderer {
       if (enabled && !layer.loading) void layer.load();
     }
     if (this.streamDetail) this.streamDetail.visible = budget.detailTerrain;
+    this.near?.setEnabled(budget.detailTerrain);
     if (this.detail && !this.battlefield.windsor) {
       this.detail.visible = budget.detailTerrain;
     }
@@ -313,7 +362,7 @@ export class TerrainRenderer {
   private buildMesh(
     size: number, segments: number, level: number,
     layer: { rect: { cx: number; cz: number }; texture: THREE.Texture },
-    cutout = 0, parentStep = 0,
+    cutout = 0, parentStep = 0, seam?: Seam,
   ): THREE.Mesh {
     const cx = layer.rect.cx;
     const cz = layer.rect.cz;
@@ -329,8 +378,11 @@ export class TerrainRenderer {
         const x = cx - size / 2 + i * step;
         const z = cz - size / 2 + j * step;
         let y = this.battlefield.heightAt(x, z);
-        // Stitch the denser borders to the neighbouring coarse triangle edges.
-        if (parentStep && (j === 0 || j === segments)) {
+        // A streamed overlay meets the sheet it replaces on that sheet's own
+        // lattice, so the handover cannot leave a step behind.
+        if (seam && (i === 0 || j === 0 || i === segments || j === segments)) {
+          y = this.sheetHeight(x, z, seam);
+        } else if (parentStep && (j === 0 || j === segments)) {
           const left = Math.floor(x / parentStep) * parentStep;
           y = THREE.MathUtils.lerp(this.battlefield.heightAt(left, z),
             this.battlefield.heightAt(left + parentStep, z), (x - left) / parentStep);
@@ -544,6 +596,7 @@ export class TerrainRenderer {
     const focus = this.battlefield.lodFocus(playerPos, forwardXZ);
 
     if (this.battlefield.windsor) {
+      this.near?.update(focus.x, focus.z);
       this.updateWindsorStream(focus.x, focus.z);
       return;
     }
@@ -572,25 +625,69 @@ export class TerrainRenderer {
     const mid = this.battlefield.imagery[0];
     const detail = this.battlefield.imagery[1];
     if (!mid || !this.streamMid) return;
+    // Mask with a layer only while it has real NAIP: a fallback-textured overlay
+    // must not blank out the photography underneath it.
+    setLayerMask(this.midMask, mid.level <= this.maxImageryLevel, mid.rect.cx, mid.rect.cz,
+      STREAM_MID.size / 2, STREAM_MID.size / 2);
+    if (detail) {
+      const detailOn = detail.level <= this.maxImageryLevel && this.streamDetail?.visible === true;
+      setLayerMask(this.detailMask, detailOn, detail.rect.cx, detail.rect.cz,
+        STREAM_DETAIL.size / 2, STREAM_DETAIL.size / 2);
+    }
 
     const moved = Math.hypot(fx - this.lastFocus.x, fz - this.lastFocus.y);
     const midMove = Math.hypot(fx - mid.rect.cx, fz - mid.rect.cz);
     if (mid.level <= this.maxImageryLevel && (midMove > 360 || moved > 360)) {
       mid.setCentre(fx, fz);
-      this.rebuild(this.streamMid, 2048, 128, mid.rect.cx, mid.rect.cz, 3);
+      this.rebuild(
+        this.streamMid, STREAM_MID.size, STREAM_MID.segments, mid.rect.cx, mid.rect.cz, 3,
+        SEAM_STATIC,
+      );
       void mid.load();
     }
     if (this.detailTerrain && detail && this.streamDetail && detail.level <= this.maxImageryLevel) {
       const detailMove = Math.hypot(fx - detail.rect.cx, fz - detail.rect.cz);
       if (detailMove > 110 || moved > 110) {
         detail.setCentre(fx, fz);
-        this.rebuild(this.streamDetail, 640, 96, detail.rect.cx, detail.rect.cz, 4);
+        this.rebuild(
+          this.streamDetail, STREAM_DETAIL.size, STREAM_DETAIL.segments,
+          detail.rect.cx, detail.rect.cz, 4,
+        );
         void detail.load();
       }
       this.syncLayer(this.streamDetail, detail);
     }
     this.lastFocus.set(fx, fz);
     this.syncLayer(this.streamMid, mid);
+    this.stitchNear();
+  }
+
+  /**
+   * The surface a near tile's border has to meet: the 2 km overlay where it
+   * covers the point, otherwise the static 4 km sheet. Both are sampled on their
+   * own lattice, the same way their meshes are built.
+   */
+  private coarseSurface(x: number, z: number): number {
+    const mid = this.battlefield.imagery[0]?.rect;
+    if (mid && Math.abs(x - mid.cx) < STREAM_MID.size / 2 && Math.abs(z - mid.cz) < STREAM_MID.size / 2) {
+      return this.sheetHeight(x, z, {
+        cx: mid.cx, cz: mid.cz, size: STREAM_MID.size, segments: STREAM_MID.segments,
+      });
+    }
+    return this.sheetHeight(x, z, SEAM_STATIC);
+  }
+
+  /**
+   * Re-stitch the near tiles after the streamed overlay moved under them. Cheap
+   * to call every frame: it only does work when the overlay's centre changed.
+   */
+  private stitchNear(): void {
+    if (!this.near) return;
+    const mid = this.battlefield.imagery[0]?.rect;
+    const key = mid ? `${mid.cx}:${mid.cz}` : 'none';
+    if (key === this.stitchedFor) return;
+    this.stitchedFor = key;
+    this.near.stitchPerimeter((x, z) => this.coarseSurface(x, z));
   }
 
   private syncLayer(mesh: THREE.Mesh, layer: ImageryLayer): void {
@@ -607,12 +704,20 @@ export class TerrainRenderer {
     if (this.battlefield.windsor) {
       if (this.streamMid && this.battlefield.imagery[0]) {
         const m = this.battlefield.imagery[0];
-        this.rebuild(this.streamMid, 2048, 128, m.rect.cx, m.rect.cz, 3);
+        this.rebuild(
+          this.streamMid, STREAM_MID.size, STREAM_MID.segments, m.rect.cx, m.rect.cz, 3,
+          SEAM_STATIC,
+        );
       }
       if (this.streamDetail && this.battlefield.imagery[1]) {
         const d = this.battlefield.imagery[1];
-        this.rebuild(this.streamDetail, 640, 96, d.rect.cx, d.rect.cz, 4);
+        this.rebuild(
+          this.streamDetail, STREAM_DETAIL.size, STREAM_DETAIL.segments,
+          d.rect.cx, d.rect.cz, 4,
+        );
       }
+      this.stitchedFor = '';
+      this.stitchNear();
       return;
     }
     const o = this.battlefield.imagery[0];
@@ -626,6 +731,7 @@ export class TerrainRenderer {
   /** Drop GPU resources so a new battlefield can replace this one. */
   dispose(): void {
     this.disposed = true;
+    this.near?.dispose();
     for (const layer of this.battlefield.imagery) layer.dispose();
     this.group.removeFromParent();
     const disposedMaterials = new Set<THREE.Material>();
@@ -643,7 +749,33 @@ export class TerrainRenderer {
     });
   }
 
-  private rebuild(mesh: THREE.Mesh, size: number, segments: number, cx: number, cz: number, level: number): void {
+  /**
+   * Height of a coarser sheet's surface, interpolated on its own lattice with
+   * the same triangle split `buildMesh` uses.
+   */
+  private sheetHeight(x: number, z: number, seam: Seam): number {
+    const step = seam.size / seam.segments;
+    const gx = (x - (seam.cx - seam.size / 2)) / step;
+    const gz = (z - (seam.cz - seam.size / 2)) / step;
+    const i = Math.floor(gx);
+    const j = Math.floor(gz);
+    const fx = gx - i;
+    const fz = gz - j;
+    const x0 = seam.cx - seam.size / 2 + i * step;
+    const z0 = seam.cz - seam.size / 2 + j * step;
+    const nw = this.battlefield.heightAt(x0, z0);
+    const ne = this.battlefield.heightAt(x0 + step, z0);
+    const sw = this.battlefield.heightAt(x0, z0 + step);
+    const se = this.battlefield.heightAt(x0 + step, z0 + step);
+    return fx + fz <= 1
+      ? nw + (ne - nw) * fx + (sw - nw) * fz
+      : se + (sw - se) * (1 - fx) + (ne - se) * (1 - fz);
+  }
+
+  private rebuild(
+    mesh: THREE.Mesh, size: number, segments: number, cx: number, cz: number, level: number,
+    seam?: Seam,
+  ): void {
     const geometry = mesh.geometry;
     const positions = geometry.getAttribute('position') as THREE.BufferAttribute;
     const step = size / segments;
@@ -652,7 +784,10 @@ export class TerrainRenderer {
       for (let i = 0; i <= segments; i++) {
         const x = cx - size / 2 + i * step;
         const z = cz - size / 2 + j * step;
-        positions.setXYZ(p, x, this.battlefield.heightAt(x, z), z);
+        const y = seam && (i === 0 || j === 0 || i === segments || j === segments)
+          ? this.sheetHeight(x, z, seam)
+          : this.battlefield.heightAt(x, z);
+        positions.setXYZ(p, x, y, z);
         p++;
       }
     }

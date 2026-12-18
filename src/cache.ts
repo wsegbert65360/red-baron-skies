@@ -18,6 +18,7 @@ interface TileMeta {
 
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 let trimRunning = false;
+let trimQueued = false;
 
 function openDb(): Promise<IDBDatabase | null> {
   if (dbPromise) return dbPromise;
@@ -115,21 +116,28 @@ export async function cachePut(key: string, value: ArrayBuffer | Blob): Promise<
 
 /** Drop oldest tiles until IndexedDB usage is under the soft ceiling. */
 export async function trimCacheToBudget(): Promise<void> {
-  if (trimRunning) return;
-  const db = await openDb();
-  if (!db || !db.objectStoreNames.contains(META)) return;
+  // Serialize trims and queue one more pass for writes made while trimming.
+  if (trimRunning) {
+    trimQueued = true;
+    return;
+  }
   trimRunning = true;
   try {
-    const cap = tileBudgetLimits().cacheBytes;
-    const entries = await readAllMeta(db);
-    let total = entries.reduce((sum, e) => sum + e.bytes, 0);
-    if (total <= cap) return;
-    entries.sort((a, b) => a.at - b.at);
-    for (const entry of entries) {
-      if (total <= cap) break;
-      await deleteEntry(db, entry.key);
-      total -= entry.bytes;
-    }
+    do {
+      trimQueued = false;
+      const db = await openDb();
+      if (!db || !db.objectStoreNames.contains(META)) return;
+      const cap = tileBudgetLimits().cacheBytes;
+      const entries = await readAllMeta(db);
+      let total = entries.reduce((sum, e) => sum + e.bytes, 0);
+      if (total <= cap) continue;
+      entries.sort((a, b) => a.at - b.at);
+      for (const entry of entries) {
+        if (total <= cap) break;
+        await deleteEntry(db, entry.key);
+        total -= entry.bytes;
+      }
+    } while (trimQueued);
   } finally {
     trimRunning = false;
   }
