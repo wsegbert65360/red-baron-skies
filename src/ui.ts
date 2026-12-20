@@ -883,7 +883,11 @@ export class UI {
         if (event.button !== 0 || pointer !== null) return;
         event.preventDefault();
         pointer = event.pointerId;
-        button.setPointerCapture(pointer);
+        try {
+          button.setPointerCapture(pointer);
+        } catch {
+          // Optional; some browsers reject capture. Release still works.
+        }
         update(true);
       });
       const release = (event: PointerEvent) => {

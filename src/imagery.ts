@@ -120,8 +120,12 @@ export class ImageryLayer {
         const url = proxiedTileUrl(raw);
         const controller = new AbortController();
         const timer = window.setTimeout(() => controller.abort(), 22000);
-        const response = await fetch(url, { signal: controller.signal, mode: 'cors' });
-        window.clearTimeout(timer);
+        let response: Response;
+        try {
+          response = await fetch(url, { signal: controller.signal, mode: 'cors' });
+        } finally {
+          window.clearTimeout(timer);
+        }
         if (!response.ok) throw new Error(`aerial ${response.status}`);
         const type = response.headers.get('content-type') ?? '';
         if (!type.includes('image')) throw new Error('aerial returned no image');

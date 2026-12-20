@@ -281,7 +281,15 @@ export class NearTiles {
         const raw = `${source.exportUrl}?bbox=${bounds.minX},${bounds.minY},${bounds.maxX},${bounds.maxY}`
           + `&bboxSR=3857&imageSR=3857&size=${total},${total}`
           + `&format=jpg&interpolation=RSP_BilinearInterpolation&f=image`;
-        const response = await fetch(proxiedTileUrl(raw), { mode: 'cors' });
+        // A hung request must not keep this block loading forever.
+        const controller = new AbortController();
+        const timer = window.setTimeout(() => controller.abort(), 22000);
+        let response: Response;
+        try {
+          response = await fetch(proxiedTileUrl(raw), { signal: controller.signal, mode: 'cors' });
+        } finally {
+          window.clearTimeout(timer);
+        }
         if (!response.ok) throw new Error(`tile ${response.status}`);
         const type = response.headers.get('content-type') ?? '';
         if (!type.includes('image')) throw new Error('tile returned no image');
