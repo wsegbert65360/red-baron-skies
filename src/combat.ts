@@ -446,6 +446,8 @@ class Particles {
   private maxLife: Float32Array;
   private base: Float32Array;
   private cursor = 0;
+  /** Live particle count; 0 means nothing to simulate or upload. */
+  private active = 0;
 
   constructor(capacity = 1600) {
     this.capacity = capacity;
@@ -492,6 +494,8 @@ class Particles {
   ): void {
     const i = this.cursor;
     this.cursor = (this.cursor + 1) % this.capacity;
+    // Reusing a live slot keeps the count unchanged.
+    if (this.life[i] <= 0) this.active += 1;
     this.positions[i * 3] = p.x;
     this.positions[i * 3 + 1] = p.y;
     this.positions[i * 3 + 2] = p.z;
@@ -506,12 +510,15 @@ class Particles {
   }
 
   update(dt: number): void {
+    // Idle air: skip the 1600-slot scan and the two buffer uploads.
+    if (this.active === 0) return;
     for (let i = 0; i < this.capacity; i++) {
       if (this.life[i] <= 0) continue;
       this.life[i] -= dt;
       if (this.life[i] <= 0) {
         this.positions[i * 3 + 1] = -9999;
         this.colors[i * 4 + 3] = 0;
+        this.active -= 1;
         continue;
       }
       this.positions[i * 3] += this.velocities[i * 3] * dt;
@@ -544,6 +551,8 @@ export class CombatSystem {
   private tracer: THREE.LineSegments;
   private tracerPositions: Float32Array;
   private tracerMax = 1200;
+  /** Tracers drawn on the last step (-1 before the first draw). */
+  private lastTracers = -1;
   private particles: Particles;
   private params: GunParams;
   private damage: DamageParams;
@@ -736,6 +745,8 @@ export class CombatSystem {
   }
 
   private drawTracers(): void {
+    // No tracers in flight and none shown last step: skip the buffer upload.
+    const hadTracers = this.lastTracers > 0;
     let drawn = 0;
     for (let i = 0; i < this.bullets.length && drawn < this.tracerMax; i++) {
       const b = this.bullets[i];
@@ -749,9 +760,11 @@ export class CombatSystem {
       this.tracerPositions[drawn * 6 + 5] = b.pos.z;
       drawn += 1;
     }
+    if (drawn === 0 && !hadTracers && this.lastTracers === 0) return;
     const geo = this.tracer.geometry;
     (geo.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
     geo.setDrawRange(0, drawn * 2);
+    this.lastTracers = drawn;
   }
 
   /** Short airframe flecks, with a brief puff for structural damage. */

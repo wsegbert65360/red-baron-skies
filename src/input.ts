@@ -250,6 +250,8 @@ export class Input {
     this.dragPointerId = null;
     this.dragPitch = 0;
     this.dragRoll = 0;
+    // A queued B press must not clear a jam after focus loss or pause.
+    this.unjamPending = false;
     this.padStick.set(0, 0);
     this.padYaw = 0;
   }
