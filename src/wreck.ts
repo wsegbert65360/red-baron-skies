@@ -64,6 +64,9 @@ const PIECES: PieceDef[] = [
   },
 ];
 
+const SPIN_EULER = new THREE.Euler();
+const SPIN = new THREE.Quaternion();
+
 interface DebrisBody {
   root: THREE.Group;
   pos: THREE.Vector3;
@@ -174,8 +177,11 @@ export class WreckField {
   }
 
   update(dt: number, heightAt: (x: number, z: number) => number): void {
-    const survivors: DebrisBody[] = [];
-    for (const piece of this.pieces) {
+    const pieces = this.pieces;
+    if (pieces.length === 0) return;
+    let write = 0;
+    for (let read = 0; read < pieces.length; read++) {
+      const piece = pieces[read];
       piece.remaining -= dt;
       if (piece.remaining <= 0) {
         this.disposePiece(piece);
@@ -186,9 +192,9 @@ export class WreckField {
       }
       piece.root.position.copy(piece.pos);
       piece.root.quaternion.copy(piece.orientation);
-      survivors.push(piece);
+      pieces[write++] = piece;
     }
-    this.pieces = survivors;
+    pieces.length = write;
   }
 
   private stepPiece(
@@ -199,10 +205,9 @@ export class WreckField {
     piece.vel.y -= 9.81 * dt;
     piece.vel.multiplyScalar(Math.max(0, 1 - piece.airDrag * dt));
     piece.pos.addScaledVector(piece.vel, dt);
-    const spin = new THREE.Quaternion().setFromEuler(
-      new THREE.Euler(piece.angVel.x * dt, piece.angVel.y * dt, piece.angVel.z * dt),
-    );
-    piece.orientation.multiply(spin).normalize();
+    SPIN_EULER.set(piece.angVel.x * dt, piece.angVel.y * dt, piece.angVel.z * dt);
+    SPIN.setFromEuler(SPIN_EULER);
+    piece.orientation.multiply(SPIN).normalize();
     piece.angVel.multiplyScalar(Math.exp(-1.6 * dt));
 
     const ground = heightAt(piece.pos.x, piece.pos.z);

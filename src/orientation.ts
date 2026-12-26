@@ -8,12 +8,14 @@ function isCoarsePointer(): boolean {
 function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
   return new Promise((resolve) => {
     let settled = false;
+    let timer = 0;
     const done = (value: T) => {
       if (settled) return;
       settled = true;
+      window.clearTimeout(timer);
       resolve(value);
     };
-    window.setTimeout(() => done(fallback), ms);
+    timer = window.setTimeout(() => done(fallback), ms);
     promise.then(done, () => done(fallback));
   });
 }
